@@ -22,6 +22,7 @@ class DefaultOutgoingMessageTrackerTest {
     fun 九秒ではSENDINGのまま十秒でFAILEDになる() = runTest {
         val tracker = DefaultOutgoingMessageTracker(repository, backgroundScope)
         tracker.onSendStarted(sending())
+        tracker.onFrameSent(id)
 
         advanceTimeBy(9_000)
         runCurrent()
@@ -37,6 +38,7 @@ class DefaultOutgoingMessageTrackerTest {
     fun ackが届くとタイマーが止まりSENTのまま() = runTest {
         val tracker = DefaultOutgoingMessageTracker(repository, backgroundScope)
         tracker.onSendStarted(sending())
+        tracker.onFrameSent(id)
         advanceTimeBy(5_000)
 
         tracker.onAckReceived("peer", id)
@@ -51,6 +53,7 @@ class DefaultOutgoingMessageTrackerTest {
     fun 他の相手のackでは止まらずタイムアウトする() = runTest {
         val tracker = DefaultOutgoingMessageTracker(repository, backgroundScope)
         tracker.onSendStarted(sending())
+        tracker.onFrameSent(id)
 
         tracker.onAckReceived("other", id)
         advanceTimeBy(10_000)
@@ -63,6 +66,7 @@ class DefaultOutgoingMessageTrackerTest {
     fun タイムアウト値は注入できる() = runTest {
         val tracker = DefaultOutgoingMessageTracker(repository, backgroundScope, ackTimeoutMillis = 500)
         tracker.onSendStarted(sending())
+        tracker.onFrameSent(id)
 
         advanceTimeBy(499)
         assertEquals(MessageStatus.SENDING, status())
@@ -75,6 +79,7 @@ class DefaultOutgoingMessageTrackerTest {
     fun 送信失敗を通知するとタイマーも止まり再送後は新しい10秒で動く() = runTest {
         val tracker = DefaultOutgoingMessageTracker(repository, backgroundScope)
         tracker.onSendStarted(sending())
+        tracker.onFrameSent(id)
         advanceTimeBy(1_000)
         tracker.onSendFailed(id)
         assertEquals(MessageStatus.FAILED, status())
@@ -82,6 +87,7 @@ class DefaultOutgoingMessageTrackerTest {
         // 再送して SENDING に戻したあと、最初のタイマー（9 秒後に切れるはずだった）で FAILED にされない
         advanceTimeBy(7_000)
         tracker.onSendStarted(sending())
+        tracker.onFrameSent(id)
         advanceTimeBy(9_000)
         runCurrent()
         assertEquals(MessageStatus.SENDING, status())
@@ -94,6 +100,7 @@ class DefaultOutgoingMessageTrackerTest {
     fun FAILEDのあとに遅れてackが届けばSENTになる() = runTest {
         val tracker = DefaultOutgoingMessageTracker(repository, backgroundScope)
         tracker.onSendStarted(sending())
+        tracker.onFrameSent(id)
         advanceTimeBy(10_000)
         runCurrent()
         assertEquals(MessageStatus.FAILED, status())
@@ -128,6 +135,7 @@ class DefaultOutgoingMessageTrackerTest {
     fun readでSENTがREADになりタイマーも止まる() = runTest {
         val tracker = DefaultOutgoingMessageTracker(repository, backgroundScope)
         tracker.onSendStarted(sending())
+        tracker.onFrameSent(id)
         tracker.onAckReceived("peer", id)
         tracker.onReadReceived("peer", listOf(id))
         assertEquals(MessageStatus.READ, status())
@@ -140,6 +148,7 @@ class DefaultOutgoingMessageTrackerTest {
     fun 既読のあとに遅れて届いたackで戻らない() = runTest {
         val tracker = DefaultOutgoingMessageTracker(repository, backgroundScope)
         tracker.onSendStarted(sending())
+        tracker.onFrameSent(id)
         tracker.onReadReceived("peer", listOf(id))
         tracker.onAckReceived("peer", id)
         assertEquals(MessageStatus.READ, status())
@@ -158,5 +167,43 @@ class DefaultOutgoingMessageTrackerTest {
         assertEquals(MessageStatus.SENT, status("other"))
         assertEquals(MessageStatus.SENT, status("recv"))
         assertEquals(3, repository.messages.value.size)
+    }
+
+    @Test
+    fun onSendStartedだけではタイマーが動かずSENDINGのまま() = runTest {
+        val tracker = DefaultOutgoingMessageTracker(repository, backgroundScope)
+        tracker.onSendStarted(sending())
+
+        advanceTimeBy(60_000)
+        runCurrent()
+
+        assertEquals(MessageStatus.SENDING, status())
+    }
+
+    @Test
+    fun onFrameSentからの10秒で数える() = runTest {
+        val tracker = DefaultOutgoingMessageTracker(repository, backgroundScope)
+        tracker.onSendStarted(sending())
+        advanceTimeBy(30_000)
+        tracker.onFrameSent(id)
+
+        advanceTimeBy(9_999)
+        runCurrent()
+        assertEquals(MessageStatus.SENDING, status())
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(MessageStatus.FAILED, status())
+    }
+
+    @Test
+    fun ackが先に届いていればonFrameSentでタイマーを始めない() = runTest {
+        val tracker = DefaultOutgoingMessageTracker(repository, backgroundScope)
+        tracker.onSendStarted(sending())
+        tracker.onAckReceived("peer", id)
+        tracker.onFrameSent(id)
+
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(MessageStatus.SENT, status())
     }
 }

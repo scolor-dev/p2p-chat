@@ -8,12 +8,18 @@ import kotlinx.coroutines.launch
 /**
  * 送信したメッセージの状態を動かす場所。「送信を始めた」「ack を受けた」「送れなかった」の扱いはここに集める。
  *
- * 実装は [DefaultOutgoingMessageTracker]（SENDING で保存 → ack で SENT / 失敗・ack が [ACK_TIMEOUT_MILLIS] 来なければ FAILED）。
- * 手動再送は、同じ id で再び [onSendStarted] を呼ぶ（[P2PChatMessageSender.resend]）。
+ * 実装は [DefaultOutgoingMessageTracker]（SENDING で保存 → フレームを DataChannel に載せたら [onFrameSent] で ack 待ちを始める →
+ * ack で SENT / 失敗・ack が [ACK_TIMEOUT_MILLIS] 来なければ FAILED）。
+ * 手動再送は、同じ id で再び [onSendStarted] → [onFrameSent] を呼ぶ（[P2PChatMessageSender.resend]）。
  */
 interface OutgoingMessageTracker {
-    /** 送信を始めた。[message]（status = SENDING）を保存する。 */
+    /**
+     * 送信を始めた。[message]（status = SENDING）を保存する。ack のタイマーはまだ始めない（接続待ちで時間がかかっても FAILED にしないため）。
+     */
     suspend fun onSendStarted(message: Message)
+
+    /** [id] の `msg` フレームを DataChannel に載せた（`session.send` が true を返した）。ここから [ACK_TIMEOUT_MILLIS] の ack 待ちを始める。 */
+    suspend fun onFrameSent(id: String)
 
     /** [deviceId] の相手から [id] の `ack` が届いた。 */
     suspend fun onAckReceived(deviceId: String, id: String)
@@ -34,12 +40,12 @@ interface OutgoingMessageTracker {
     suspend fun failInterruptedSending() = Unit
 }
 
-/** 送信から `ack` が届くまでの待ち時間の上限。設計書「送信状態」。 */
+/** フレームを DataChannel に載せてから `ack` が届くまでの待ち時間の上限。設計書「送信状態」。 */
 const val ACK_TIMEOUT_MILLIS = 10_000L
 
 
 /**
- * [OutgoingMessageTracker] の本実装。[onSendStarted] で [ackTimeoutMillis] のタイマーを始め、`ack` で止める。
+ * [OutgoingMessageTracker] の本実装。[onFrameSent] で [ackTimeoutMillis] のタイマーを始め、`ack` で止める。
  * 時間切れで、まだ SENDING なら FAILED にする（時間は [scope] の delay なので、テストでは仮想時間で動かせる）。
  *
  * タイマーはメモリ上にしか無い。アプリが終了すると消えるので、残った SENDING は次の起動で [failInterruptedSending] が FAILED にする。
@@ -54,8 +60,15 @@ class DefaultOutgoingMessageTracker(
     private val timers = HashMap<String, Job>()
 
     override suspend fun onSendStarted(message: Message) {
+        // 再送で同じ id が戻ってきたときのために、前回のタイマーは止めておく。
+        stopTimer(message.id)
         messageRepository.upsertMessage(message)
-        startTimer(message.id)
+    }
+
+    override suspend fun onFrameSent(id: String) {
+        // すでに ack / read で SENT 以降になっていれば、待つ必要は無い。
+        if (messageRepository.getMessage(id)?.status != MessageStatus.SENDING) return
+        startTimer(id)
     }
 
     override suspend fun onAckReceived(deviceId: String, id: String) {

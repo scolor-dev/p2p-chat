@@ -34,6 +34,11 @@ class P2PChatMessageSenderTest {
             inner.onSendStarted(message)
         }
 
+        override suspend fun onFrameSent(id: String) {
+            events += "frameSent"
+            inner.onFrameSent(id)
+        }
+
         override suspend fun onAckReceived(deviceId: String, id: String) = inner.onAckReceived(deviceId, id)
         override suspend fun onReadReceived(deviceId: String, ids: List<String>) = inner.onReadReceived(deviceId, ids)
         override suspend fun onSendFailed(id: String) {
@@ -65,7 +70,7 @@ class P2PChatMessageSenderTest {
         val result = sender.send("peer", "こんにちは\u0000\n世界")
 
         assertTrue(result.isSuccess)
-        assertEquals(listOf("saved:SENDING", "sent"), events)
+        assertEquals(listOf("saved:SENDING", "sent", "frameSent"), events)
         val saved = repository.getMessage(id)!!
         assertEquals(Message(id, "peer", MessageDirection.SENT, "こんにちは\n世界", MessageStatus.SENDING, 1234L), saved)
 
