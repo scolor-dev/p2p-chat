@@ -6,6 +6,7 @@ import com.p2pchat.app.data.peer.FakePeerConnector
 import com.p2pchat.app.data.peer.FakePeerSession
 import com.p2pchat.app.data.peer.PeerState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -163,5 +164,78 @@ class ResendTest {
         assertEquals(1, mySession.sent.size) // 相手が違えば送らない
         assertTrue(sender.resend("peer", "00000000-0000-4000-8000-000000000000").isSuccess)
         assertEquals(1, mySession.sent.size) // 存在しない id
+    }
+
+    @Test
+    fun 接続に10秒以上かかってもFAILEDにならず_送ってから10秒ackが無ければFAILED() = runTest {
+        val sender = setup()
+        mySession.state.value = PeerState.Connecting
+        backgroundScope.launch { sender.send("peer", "hi") }
+        runCurrent()
+
+        advanceTimeBy(30_000) // 接続待ちが ack の待ち時間（10 秒）を超えても
+        runCurrent()
+        assertEquals(MessageStatus.SENDING, status())
+
+        mySession.state.value = PeerState.Open // 30 秒で open になり、送れる
+        runCurrent()
+        assertEquals(1, mySession.sent.size)
+        advanceTimeBy(9_999)
+        runCurrent()
+        assertEquals(MessageStatus.SENDING, status()) // 数えるのは送ってから
+
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(MessageStatus.FAILED, status())
+    }
+
+    @Test
+    fun 接続が遅れたあと送ってからackが届けばSENT() = runTest {
+        val sender = setup()
+        mySession.state.value = PeerState.Connecting
+        backgroundScope.launch { sender.send("peer", "hi") }
+        runCurrent()
+        advanceTimeBy(20_000)
+        mySession.state.value = PeerState.Open
+        runCurrent()
+        advanceTimeBy(5_000)
+
+        peerSession.receive(mySession.sent.single())
+        runCurrent()
+        mySession.receive(peerSession.sent.single())
+        runCurrent()
+        advanceTimeBy(60_000)
+        runCurrent()
+
+        assertEquals(MessageStatus.SENT, status())
+    }
+
+    @Test
+    fun 再送も接続待ちでは時間切れにならず_送ってから10秒ackが無ければFAILED() = runTest {
+        val sender = setup()
+        mySession.sendResult = false
+        assertTrue(sender.send("peer", "hi").isFailure)
+        assertEquals(MessageStatus.FAILED, status())
+
+        mySession.sendResult = true
+        mySession.state.value = PeerState.Connecting
+        backgroundScope.launch { sender.resend("peer", id) }
+        runCurrent()
+        advanceTimeBy(30_000)
+        runCurrent()
+        assertNotEquals(MessageStatus.SENT, status())
+        assertTrue(mySession.sent.isEmpty())
+
+        mySession.state.value = PeerState.Open
+        runCurrent()
+        assertEquals(MessageStatus.SENDING, status())
+        assertEquals(1, mySession.sent.size)
+        advanceTimeBy(9_999)
+        runCurrent()
+        assertEquals(MessageStatus.SENDING, status())
+
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(MessageStatus.FAILED, status())
     }
 }

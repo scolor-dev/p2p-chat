@@ -49,7 +49,7 @@ class ChatSendException(
 
 /**
  * [ChatMessageSender] の本実装。整形 → 相手の公開鍵 → PeerSession（無ければ接続して open まで待つ）→
- * SENDING で保存 → 暗号化 → `msg` を DataChannel に送る。送れなければ保存したメッセージを FAILED にする。
+ * SENDING で保存 → 暗号化 → `msg` を DataChannel に送る（ack 待ちのタイマーは送れた後に始める）。送れなければ保存したメッセージを FAILED にする。
  * 状態の更新は [OutgoingMessageTracker] 経由（#28 の差し込み口）。
  */
 class P2PChatMessageSender(
@@ -134,6 +134,8 @@ class P2PChatMessageSender(
             }
             val frame = ChatFrameCodec.encode(ChatFrame.Msg(message.id, encrypted.nonceBase64(), encrypted.ctBase64()))
             if (!session.send(frame)) throw ChatSendException(ChatSendException.Reason.SEND_FAILED)
+            // DataChannel に載せたここから ack を待つ。接続待ちの時間は含めない。
+            tracker.onFrameSent(message.id)
         } catch (e: Throwable) {
             withContext(NonCancellable) { tracker.onSendFailed(message.id) }
             throw e
