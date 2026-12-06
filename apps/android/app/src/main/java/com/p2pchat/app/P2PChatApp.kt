@@ -5,6 +5,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.p2pchat.app.di.AppContainer
+import kotlinx.coroutines.launch
 
 /**
  * アプリ全体で 1 つだけ作られる Application。
@@ -17,12 +18,29 @@ class P2PChatApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        // 相手からの offer を取りこぼさないように、起動時から受信を始める（libwebrtc は最初の接続まで読み込まない）
+        container.peerConnector.start()
+        container.incomingMessageHandler.start()
+        container.readReceiptSender.start()
+        // 前回のプロセスで SENDING のまま残ったメッセージは、ack を待つ処理がもう無いので FAILED にする（手動で再送できる）。
+        container.appScope.launch { container.outgoingMessageTracker.failInterruptedSending() }
 
-        // シグナリングは、アプリが前面にある間だけつなぐ（docs/design.md 5-7。MVP は背面では動かさない）。
+        // 受信したメッセージの通知（背面、または相手のチャット以外の画面を見ているとき）
+        container.incomingMessageNotifier.start()
+
+        // シグナリングは前面でつなぎ、背面では設定に従う（オンならフォアグラウンドサービスで保つ。docs/design.md 5-7）。
         // 画面の回転では止まらないように、Activity ではなくプロセス全体の前面・背面を見る。
+        container.backgroundConnectionController.start()
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStart(owner: LifecycleOwner) = container.signalingClient.start()
-            override fun onStop(owner: LifecycleOwner) = container.signalingClient.stop()
+            override fun onStart(owner: LifecycleOwner) {
+                container.appForegroundState.set(true)
+                container.backgroundConnectionController.onForeground()
+            }
+
+            override fun onStop(owner: LifecycleOwner) {
+                container.appForegroundState.set(false)
+                container.backgroundConnectionController.onBackground()
+            }
         })
     }
 }

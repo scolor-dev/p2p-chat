@@ -8,6 +8,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.p2pchat.app.P2PChatApp
 import com.p2pchat.app.data.device.DeviceRepository
 import com.p2pchat.app.data.network.ApiClient
+import com.p2pchat.app.data.settings.AppPreferencesRepository
 import com.p2pchat.app.data.settings.ServerSettings
 import com.p2pchat.app.data.settings.ServerSettingsRepository
 import com.p2pchat.app.data.signaling.SignalingClient
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * 設定画面の ViewModel。接続先の入力・検証・保存と、接続テストを行う。
@@ -28,10 +30,13 @@ class SettingsViewModel(
     private val apiClient: ApiClient,
     private val deviceRepository: DeviceRepository,
     private val signalingClient: SignalingClient,
+    private val appPreferences: AppPreferencesRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
+
+    private var isReRegistering = false
 
     init {
         viewModelScope.launch {
@@ -63,6 +68,47 @@ class SettingsViewModel(
                 _uiState.update { it.copy(signalingState = state) }
             }
         }
+    }
+
+    init {
+        viewModelScope.launch {
+            appPreferences.backgroundCommsEnabled.collect { enabled ->
+                _uiState.update { it.copy(backgroundCommsEnabled = enabled) }
+            }
+        }
+    }
+
+    fun onReRegisterClick() {
+        _uiState.update { it.copy(showReRegisterDialog = true) }
+    }
+
+    fun onReRegisterDismiss() {
+        _uiState.update { it.copy(showReRegisterDialog = false) }
+    }
+
+    /**
+     * 確認ダイアログで「再登録する」を押したとき。`deviceId` と token を消す（連絡先とメッセージは消さない）。
+     * 消すと identity が null になり、画面は登録画面へ戻る。ダイアログを出していないとき・二重に押されたときは何もしない。
+     */
+    fun onReRegisterConfirm() {
+        if (!_uiState.value.showReRegisterDialog || isReRegistering) return
+        isReRegistering = true
+        _uiState.update { it.copy(showReRegisterDialog = false) }
+        viewModelScope.launch {
+            try {
+                deviceRepository.clearIdentity()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 消せなかったときは、もう一度押せるようにする（メッセージは出さない）
+            } finally {
+                isReRegistering = false
+            }
+        }
+    }
+
+    fun onBackgroundCommsChange(enabled: Boolean) {
+        viewModelScope.launch { appPreferences.setBackgroundCommsEnabled(enabled) }
     }
 
     fun onHostChange(host: String) {
@@ -124,6 +170,7 @@ class SettingsViewModel(
                     app.container.apiClient,
                     app.container.deviceRepository,
                     app.container.signalingClient,
+                    app.container.appPreferencesRepository,
                 )
             }
         }

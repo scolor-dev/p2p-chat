@@ -1,9 +1,24 @@
 package com.p2pchat.app.ui.contacts
 
-import com.p2pchat.app.data.contact.Contact
-
-/** 連絡先一覧の画面が表示に使う状態。画面の見た目は、この値だけで決まる。 */
+/** 連絡先一覧の画面が表示に使う状態。 */
 data class ContactsUiState(
-    val contacts: List<Contact> = emptyList(),
+    val contacts: List<ContactListItemUiModel> = emptyList(),
     val isLoading: Boolean = true,
+    val errorMessage: String? = null,
+    /** シグナリングの認証に失敗している（`SignalingState.Unauthorized`）ときだけ true。再登録のバナーを出す。 */
+    val isUnauthorized: Boolean = false,
+    /** 「再登録」の確認ダイアログを出している。 */
+    val showReRegisterDialog: Boolean = false,
+)
+
+/** 連絡先一覧の1行を表示するための情報。 */
+data class ContactListItemUiModel(
+    val deviceId: String,
+    val name: String,
+    /** 公開鍵のフィンガープリント（QR の `fp` と同じ計算）。公開鍵が未登録・不正なら null。 */
+    val fingerprint: String?,
+    val isVerified: Boolean,
+    val latestMessage: String,
+    val isUnread: Boolean,
+    val sendError: Boolean,
 )

@@ -13,6 +13,16 @@ import com.p2pchat.app.data.crypto.DeviceKeyStore
 import com.p2pchat.app.data.crypto.EcdhSharedSecretProvider
 import com.p2pchat.app.data.crypto.MessageCipher
 import com.p2pchat.app.data.db.AppDatabase
+import com.p2pchat.app.data.message.ChatMessageSender
+import com.p2pchat.app.data.message.DefaultOutgoingMessageTracker
+import com.p2pchat.app.data.message.IncomingMessageHandler
+import com.p2pchat.app.data.message.OutgoingMessageTracker
+import com.p2pchat.app.data.message.P2PChatMessageSender
+import com.p2pchat.app.data.message.MessageRepository
+import com.p2pchat.app.data.message.RoomMessageRepository
+import com.p2pchat.app.data.message.ReadReceiptSender
+import com.p2pchat.app.data.message.ReadStateRepository
+import com.p2pchat.app.data.message.RoomReadStateRepository
 import com.p2pchat.app.data.device.DataStoreDeviceIdentityStore
 import com.p2pchat.app.data.device.DefaultDeviceRepository
 import com.p2pchat.app.data.device.DeviceIdentityStore
@@ -21,12 +31,28 @@ import com.p2pchat.app.data.network.ApiClient
 import com.p2pchat.app.data.network.OkHttpApiClient
 import com.p2pchat.app.data.network.OkHttpWebSocketClient
 import com.p2pchat.app.data.network.WebSocketClient
+import com.p2pchat.app.data.peer.ConnectionRequestManager
+import com.p2pchat.app.data.peer.DefaultConnectionRequestManager
+import com.p2pchat.app.data.peer.DefaultPeerConnector
+import com.p2pchat.app.data.peer.DefaultPeerReconnector
+import com.p2pchat.app.data.peer.PeerConnector
+import com.p2pchat.app.data.peer.PeerReconnector
+import com.p2pchat.app.data.peer.WebRtcPeerConnectionFactory
 import com.p2pchat.app.data.settings.DataStoreServerSettingsRepository
 import com.p2pchat.app.data.settings.ServerSettingsRepository
 import com.p2pchat.app.data.signaling.ConnectivityNetworkMonitor
 import com.p2pchat.app.data.signaling.DefaultSignalingClient
 import com.p2pchat.app.data.signaling.NetworkMonitor
 import com.p2pchat.app.data.signaling.SignalingClient
+import com.p2pchat.app.data.settings.AppPreferencesRepository
+import com.p2pchat.app.data.settings.DataStoreAppPreferencesRepository
+import com.p2pchat.app.notification.ActiveChatTracker
+import com.p2pchat.app.notification.AndroidMessageNotifier
+import com.p2pchat.app.notification.AppForegroundState
+import com.p2pchat.app.notification.DefaultActiveChatTracker
+import com.p2pchat.app.notification.IncomingMessageNotifier
+import com.p2pchat.app.service.AndroidForegroundServiceLauncher
+import com.p2pchat.app.service.BackgroundConnectionController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import okhttp3.OkHttpClient
@@ -45,6 +71,32 @@ class AppContainer(context: Context) {
     /** Room DB を使用する連絡先リポジトリ。 */
     val contactRepository: ContactRepository by lazy {
         OfflineContactRepository(database.contactDao())
+    }
+
+    /** Room DB を使用するメッセージリポジトリ。#26 が使う。 */
+    val messageRepository: MessageRepository by lazy { RoomMessageRepository(database.messageDao()) }
+
+    /** 相手ごとの既読位置（未読ドットとチャットの既読化）。Room。 */
+    val readStateRepository: ReadStateRepository by lazy { RoomReadStateRepository(database.readStateDao()) }
+
+    /** 送信したメッセージの状態の更新口（送信開始・ack・失敗）。#28 がタイムアウトと再送を足す。 */
+    val outgoingMessageTracker: OutgoingMessageTracker by lazy { DefaultOutgoingMessageTracker(messageRepository, appScope) }
+
+    /** チャット画面の送信処理。P2P で暗号化して送る。 */
+    val chatMessageSender: ChatMessageSender by lazy {
+        P2PChatMessageSender(contactRepository, peerConnector, messageCipher, outgoingMessageTracker, messageRepository)
+    }
+
+    /** 全ての PeerSession からの受信（msg / ack）を処理する。[P2PChatApp] が起動時に start() する。 */
+    val incomingMessageHandler: IncomingMessageHandler by lazy {
+        IncomingMessageHandler(
+            peerConnector, contactRepository, messageRepository, messageCipher, outgoingMessageTracker, appScope,
+        )
+    }
+
+    /** 既読位置が進んだ分を、相手へ `read` で伝える。[P2PChatApp] が起動時に start() する。 */
+    val readReceiptSender: ReadReceiptSender by lazy {
+        ReadReceiptSender(peerConnector, messageRepository, readStateRepository, appScope)
     }
 
     /** 接続先のサーバー設定。DataStore は 1 つのファイルに 1 つだけ作る決まりなので、ここで持つ。 */
@@ -74,7 +126,7 @@ class AppContainer(context: Context) {
     }
 
     /** アプリが動いている間ずっと続く処理（シグナリングの接続、ネットワークの見張り）の置き場所。 */
-    private val appScope = CoroutineScope(SupervisorJob())
+    val appScope = CoroutineScope(SupervisorJob())
 
     private val networkMonitor: NetworkMonitor by lazy { ConnectivityNetworkMonitor(context, appScope) }
 
@@ -87,6 +139,34 @@ class AppContainer(context: Context) {
             networkMonitor = networkMonitor,
             scope = appScope,
         )
+    }
+
+    /** 相手との P2P 接続（WebRTC の DataChannel）。#26 / #27 / #29 が使う。[P2PChatApp] が起動時に start() する。 */
+    val peerConnector: PeerConnector by lazy {
+        DefaultPeerConnector(
+            signaling = signalingClient,
+            contactRepository = contactRepository,
+            factory = WebRtcPeerConnectionFactory(context),
+            scope = appScope,
+            unknownOfferHandler = connectionRequestManager,
+        )
+    }
+
+    /** 連絡先にいない相手からの接続の申請（確認ダイアログ）。#27。[peerConnector] に差し込む。 */
+    val connectionRequestManager: ConnectionRequestManager by lazy {
+        DefaultConnectionRequestManager(
+            signaling = signalingClient,
+            apiClient = apiClient,
+            serverSettingsRepository = serverSettingsRepository,
+            contactRepository = contactRepository,
+            peerConnector = { peerConnector },
+            scope = appScope,
+        )
+    }
+
+    /** チャット画面を開いている間、相手との P2P 接続を保つ（#29）。 */
+    val peerReconnector: PeerReconnector by lazy {
+        DefaultPeerReconnector(peerConnector, signalingClient, networkMonitor)
     }
 
     /** この端末の鍵ペア（Keystore の P-256）。秘密鍵への参照は [messageCipher] が使う。 */
@@ -111,5 +191,42 @@ class AppContainer(context: Context) {
     /** 端末の身元（deviceId）と登録。#20、#23 は、ここから deviceId と token を読む。 */
     val deviceRepository: DeviceRepository by lazy {
         DefaultDeviceRepository(deviceKeyStore, apiClient, deviceIdentityStore)
+    }
+
+    // --- 背面での通信と通知（#61） ---
+
+    /** アプリの動作の設定（背面でも通信するか、など）。 */
+    val appPreferencesRepository: AppPreferencesRepository by lazy {
+        DataStoreAppPreferencesRepository(
+            PreferenceDataStoreFactory.create { context.preferencesDataStoreFile(DataStoreAppPreferencesRepository.FILE_NAME) },
+        )
+    }
+
+    /** アプリ（プロセス）が前面にあるか。[com.p2pchat.app.P2PChatApp] が更新する。 */
+    val appForegroundState = AppForegroundState()
+
+    /** いまチャット画面を開いている相手。ChatViewModel が更新する。 */
+    val activeChatTracker: ActiveChatTracker = DefaultActiveChatTracker()
+
+    /** 前面・背面と設定から、シグナリングとフォアグラウンドサービスの開始・停止を決める。 */
+    val backgroundConnectionController: BackgroundConnectionController by lazy {
+        BackgroundConnectionController(
+            preferences = appPreferencesRepository,
+            signaling = signalingClient,
+            launcher = AndroidForegroundServiceLauncher(context),
+            scope = appScope,
+        )
+    }
+
+    /** 受信したメッセージの通知。[com.p2pchat.app.P2PChatApp] が起動時に start() する。 */
+    val incomingMessageNotifier: IncomingMessageNotifier by lazy {
+        IncomingMessageNotifier(
+            received = incomingMessageHandler.receivedMessages,
+            contactRepository = contactRepository,
+            appForeground = appForegroundState,
+            activeChat = activeChatTracker,
+            notifier = AndroidMessageNotifier(context),
+            scope = appScope,
+        )
     }
 }
