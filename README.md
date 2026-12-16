@@ -8,7 +8,8 @@ WebRTC による端末間 P2P 通信を行うチャットアプリ。
 │   ├── android/        # Android アプリ（Kotlin）
 │   └── ios/            # iOS アプリ（Swift、MVP 対象外。雛形のみ）
 ├── services/
-│   └── signaling/      # シグナリングサーバー（Go）
+│   ├── signaling/      # シグナリングサーバー（Go）
+│   └── turn/           # TURN サーバー（coturn）の設定と起動方法
 ├── .github/workflows/  # CI、Backlog へのミラー
 └── docs/
     ├── design.md       # MVP 設計（v0.2）：アーキテクチャ、通信フロー、API 仕様、開発の進め方
@@ -43,3 +44,9 @@ cd services/signaling && go run ./cmd/signaling
 |---|---|---|
 | `SIGNALING_ADDR` | `:8080` | 待ち受けアドレス |
 | `DB_PATH` | `data/p2p-chat.db` | SQLite ファイルの場所（なければ作成） |
+| `TURN_URLS` | なし | TURN の URL（カンマ区切り）。例: `turn:192.168.1.10:3478?transport=udp,turn:192.168.1.10:3478?transport=tcp` |
+| `TURN_SECRET` | なし | coturn の `static-auth-secret` と同じ共有秘密。`TURN_URLS` と両方あるときだけ TURN を配る |
+| `TURN_TTL` | `24h` | TURN の一時認証情報の有効期間（Go の duration。1m 以上） |
+
+TURN を設定しなければ、アプリは公開 STUN だけで動く（同じネットワーク内でつながる）。
+別の回線の端末同士でつなぐときは、coturn を起動する（[services/turn/README.md](services/turn/README.md)）。
