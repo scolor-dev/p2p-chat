@@ -78,6 +78,42 @@ class OkHttpApiClient(
             }
         }
 
+    override suspend fun getIceServers(server: ServerSettings, token: String): Result<IceServersResponse> =
+        withContext(ioDispatcher) {
+            try {
+                val request = Request.Builder()
+                    .url("${server.httpBaseUrl}/ice-servers")
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    val text = response.body.string()
+                    when {
+                        response.code == 200 -> Result.success(parseIceServers(text))
+                        else -> Result.failure(parseError(response.code, text))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    /** 応答が読めないときの例外には、応答の中身（credential を含みうる）を入れない。 */
+    private fun parseIceServers(text: String): IceServersResponse {
+        val parsed = try {
+            json.decodeFromString<IceServersBody>(text)
+        } catch (e: Exception) {
+            throw IOException("サーバーの応答を読めませんでした")
+        }
+        if (parsed.ttlSeconds <= 0) throw IOException("サーバーの応答が不完全です")
+        val servers = parsed.iceServers
+            .map { entry -> IceServerEntry(entry.urls.filter { it.isNotBlank() }, entry.username, entry.credential) }
+            .filter { it.urls.isNotEmpty() }
+        return IceServersResponse(servers, parsed.ttlSeconds)
+    }
+
     private fun parseDevice(text: String): RemoteDevice {
         val parsed = try {
             json.decodeFromString<DeviceResponse>(text)
@@ -116,6 +152,16 @@ class OkHttpApiClient(
 
     @Serializable
     private class DeviceResponse(val deviceId: String = "", val name: String = "", val publicKey: String = "")
+
+    @Serializable
+    private class IceServersBody(val iceServers: List<IceServerBody> = emptyList(), val ttlSeconds: Long = 0)
+
+    @Serializable
+    private class IceServerBody(
+        val urls: List<String> = emptyList(),
+        val username: String? = null,
+        val credential: String? = null,
+    )
 
     @Serializable
     private class ErrorResponse(val code: String? = null, val message: String? = null)

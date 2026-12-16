@@ -2,14 +2,15 @@
 
 | 項目 | 内容 |
 |---|---|
-| バージョン | **v0.2** |
-| 更新日 | 2026-10-14 |
+| バージョン | **v0.3** |
+| 更新日 | 2026-12-16 |
 | 状態 | サーバー（signaling）は実装済み。Android / iOS はプロジェクトの雛形のみ |
 | 対象 | Android アプリ 1 種類 + シグナリングサーバー |
 
 ### 変更履歴
 | 版 | 内容 |
 |---|---|
+| v0.3 | TURN（coturn）による中継、`GET /ice-servers`（一時認証情報）、ICE 再起動を追加（#77） |
 | v0.2 | 鍵を P-256 + Android Keystore に変更、minSdk 31、アプリの構成方針、開発の進め方（ブランチ・レビュー・CI・Backlog 同期）を追加 |
 | v0.1 | 初版 |
 
@@ -28,12 +29,13 @@ QR で相手を登録する → 相手を選ぶとサーバーが仲介してつ
 | 用語 | 意味 | 担当 |
 |---|---|---|
 | **取り次ぎ**（仲介） | 接続の準備に使う情報（offer、answer、ICE candidate、reject）を、宛先の端末へ渡すこと | signaling サーバー |
-| **データ中継** | P2P で直接つながれないときに、チャット本文そのものを経由させること | TURN サーバー（MVP では使わない） |
+| **データ中継** | P2P で直接つながれないときに、暗号化済みの通信をサーバー経由で流すこと。中継するサーバーから本文は読めない | TURN サーバー（coturn。#77） |
 | **接続の申請** | 連絡先にいない相手から offer が届くこと。受けた側が許可するまで P2P はつながらない | アプリ |
 
 ### 前提
 - 利用範囲は、同じネットワーク（同じ Wi-Fi、またはテザリング）にいる端末同士。学内でのローカル利用を想定している。
 - サーバーは開発用 PC で起動し、スマホのアプリから PC の IP アドレスを指定して接続する。
+- 別の回線の端末同士でつなぐ場合（TURN。#77）は、signaling サーバーと TURN サーバーが、両方の端末から届く場所にある必要がある（公開サーバーか VPN）。
 
 ---
 
@@ -41,8 +43,8 @@ QR で相手を登録する → 相手を選ぶとサーバーが仲介してつ
 
 | 区分 | 内容 |
 |---|---|
-| **MVP に含む** | 端末の登録（公開鍵の預け入れ）、QR による相手の登録、知らない相手からの接続の申請（許可・拒否）、サーバー仲介の P2P 接続、1 対 1 のテキストチャット（暗号化）、送信状態の表示（送信中・送信済み・送信失敗）、端末内の履歴保存、WebSocket と P2P の再接続 |
-| **MVP に含まない** | iOS アプリ、TURN（直接つながらない回線でのデータ中継）、相手がオフラインのときのメッセージ預かり、サーバー経由のプッシュ通知（FCM など。端末内のローカル通知は含む）、連絡先の削除、ブロック、既読表示、グループチャット、画像・ファイル送信、端末の再登録（機種変更・紛失） |
+| **MVP に含む** | 端末の登録（公開鍵の預け入れ）、QR による相手の登録、知らない相手からの接続の申請（許可・拒否）、サーバー仲介の P2P 接続、1 対 1 のテキストチャット（暗号化）、送信状態の表示（送信中・送信済み・送信失敗）、端末内の履歴保存、WebSocket と P2P の再接続、TURN による中継と ICE 再起動（#77） |
+| **MVP に含まない** | iOS アプリ、相手がオフラインのときのメッセージ預かり、サーバー経由のプッシュ通知（FCM など。端末内のローカル通知は含む）、連絡先の削除、ブロック、既読表示、グループチャット、画像・ファイル送信、端末の再登録（機種変更・紛失） |
 
 ---
 
@@ -80,23 +82,30 @@ flowchart LR
         S_ws --- S_db
     end
 
-    A_key -- "POST /devices<br/>GET /devices/id" --> S_http
-    B_key -- "POST /devices<br/>GET /devices/id" --> S_http
+    T["TURN サーバー（coturn）<br/>直接つながらないときの中継"]
+
+    A_key -- "POST /devices<br/>GET /devices/id<br/>GET /ice-servers" --> S_http
+    B_key -- "POST /devices<br/>GET /devices/id<br/>GET /ice-servers" --> S_http
     A_rtc -- "offer / answer / candidate / reject" --> S_ws
     B_rtc -- "offer / answer / candidate / reject" --> S_ws
     A_rtc <== "P2P（DataChannel）<br/>暗号化したチャット本文はここだけを流れる" ==> B_rtc
+    A_rtc <-. "中継（暗号化済み）" .-> T
+    T <-. "中継（暗号化済み）" .-> B_rtc
 ```
+
+直接つながれないときは、同じ DataChannel の通信が TURN サーバーを経由する。TURN サーバーは暗号化済みのパケットを渡すだけで、本文は読めず、保存もしない。
 
 ### 3-2. コンポーネントと責務
 
 | コンポーネント | 責務 | 持たないもの |
 |---|---|---|
-| **Android アプリ** | 鍵の生成と保管、端末登録、QR の表示と読み取り、接続の申請の確認、連絡先と履歴の保存、メッセージの暗号化と復号、WebRTC による P2P 通信、再接続 | |
-| **signaling サーバー** | 端末の登録と公開鍵の配布、トークン認証、端末 ID を宛先にした offer / answer / candidate / reject の取り次ぎ、オフライン宛先の通知（`peer-offline`） | 秘密鍵、連絡先、チャット本文、履歴 |
+| **Android アプリ** | 鍵の生成と保管、端末登録、QR の表示と読み取り、接続の申請の確認、連絡先と履歴の保存、メッセージの暗号化と復号、WebRTC による P2P 通信、再接続、ICE サーバー（TURN の一時認証情報）の取得と期限の管理、ICE 再起動 | |
+| **signaling サーバー** | 端末の登録と公開鍵の配布、トークン認証、端末 ID を宛先にした offer / answer / candidate / reject の取り次ぎ、オフライン宛先の通知（`peer-offline`）、TURN の一時認証情報の発行（`GET /ice-servers`。発行回数の上限つき） | 秘密鍵、連絡先、チャット本文、履歴、中継 |
 | **SQLite**（サーバー内） | `devices` テーブル（端末 ID、名前、公開鍵、トークンのハッシュ、作成日時） | |
-| **STUN / TURN** | MVP では使わない。同じネットワークなら不要 | |
+| **TURN サーバー**（coturn） | 直接つながらない端末同士の通信の中継、一時認証情報の検証（期限切れの拒否）、割り当てと帯域の上限 | 端末の認証、認証情報の発行、チャット本文（暗号化済みで読めない） |
+| **STUN** | 公開 STUN（`stun:stun.l.google.com:19302`）。NAT の外から見えるアドレスを調べる。アプリが常に使う | |
 
-サーバーの詳細は [services/signaling.md](services/signaling.md)、アプリの要件は [apps/android.md](apps/android.md) を参照。
+サーバーの詳細は [services/signaling.md](services/signaling.md)、TURN は [services/turn/README.md](../services/turn/README.md)、アプリの要件は [apps/android.md](apps/android.md) を参照。
 
 ### 3-3. 技術スタック
 
@@ -105,6 +114,7 @@ flowchart LR
 | サーバー | Go、SQLite（`modernc.org/sqlite`）、WebSocket（`coder/websocket`） | C コンパイラ不要。Mac / Windows で `go run` するだけで動く |
 | アプリ | Kotlin、Jetpack Compose、ネイティブ WebRTC | minSdk 31（Android 12）。MVVM + Repository、手動 DI、Room、Navigation Compose |
 | 通信 | WebRTC DataChannel（P2P）、シグナリングは WebSocket | |
+| 中継 | coturn（TURN）。signaling とは別プロセスで、Linux で起動する | 認証は TURN REST API 方式の一時認証情報（#77） |
 | 暗号 | ECDH（P-256、Android Keystore）+ HKDF-SHA256 + AES-256-GCM | OS 標準の機能で実装する。詳細は「7. アプリ共通のルール」 |
 | 開発環境 | サーバーは PC で直接起動、アプリは Android Studio | Docker はデプロイ時に検討する |
 | CI・リポジトリ | GitHub Actions、GitHub（正）→ Backlog Git（自動ミラー） | 詳細は「9. 開発の進め方」 |
@@ -138,6 +148,7 @@ flowchart LR
 | サーバーが公開鍵をすり替える | QR に公開鍵のハッシュ（`fp`）を入れ、読み取った側が照合する。申請から自動追加した相手は「未確認」と表示し、QR を読むと「確認済み」になる | △（未確認の相手は防げない） |
 | 知らない人からの接続・迷惑な連絡 | 接続の申請を確認し、拒否できる | ○ |
 | IP アドレスの露出 | 受けた側は、許可するまで ICE candidate を出さない。話しかけた側の IP は相手に届く（学内 LAN ではプライベート IP のみ） | △ |
+| TURN の悪用（第三者の中継に使われる） | 固定のパスワードは配らず、登録済みの端末にだけ期限つきの一時認証情報を発行する。発行回数の上限（端末ごと）と、割り当て・帯域の上限を設ける | ○ |
 | 送信状態の偽装 | 受信確認（`ack`）・既読通知（`read`）は暗号化していないため、割り込んだ者が「送信済み」「既読」を偽装できる（本文は守られる） | ✕ |
 | 登録の乱用 | 端末登録の制限が必要 | ✕（ローカル開発のみ） |
 
@@ -156,7 +167,8 @@ flowchart LR
 │   ├── android/              # Android アプリ（Kotlin）
 │   └── ios/                  # iOS アプリ（Swift、MVP 対象外。雛形のみ）
 ├── services/
-│   └── signaling/            # シグナリングサーバー（Go）
+│   ├── signaling/            # シグナリングサーバー（Go）
+│   └── turn/                 # TURN サーバー（coturn）の設定と起動方法
 ├── .github/workflows/        # CI、Backlog へのミラー
 └── docs/
     ├── design.md             # この文書
@@ -225,8 +237,10 @@ sequenceDiagram
     S-->>A: ready { deviceId }
     B->>S: WebSocket 接続 Authorization: Bearer token
     S-->>B: ready { deviceId }
+    A->>S: GET /ice-servers Authorization: Bearer token
+    S-->>A: { iceServers, ttlSeconds }（TURN の一時認証情報。B も同じ）
 
-    Note over A: createDataChannel chat<br/>createOffer
+    Note over A: 期限の 8 割を過ぎていれば取り直す<br/>createDataChannel chat<br/>createOffer
     A->>S: offer { to: B, payload: { sdp } }
     S->>B: offer { from: A, payload: { sdp } }
     A->>S: candidate { to: B }（見つかるたびに）
@@ -334,14 +348,21 @@ stateDiagram-v2
     }
     state "P2P" as P2P {
         [*] --> P2P接続中
-        P2P接続中 --> 切断検知: ICE が disconnected / failed
-        切断検知 --> ICE再起動: deviceId が小さい側が iceRestart の offer を送る
+        P2P接続中 --> 切断検知: ICE が failed、または disconnected が 5 秒続く
+        P2P接続中 --> ICE再起動: TURN の認証情報が古くなる（期限の 8 割）
+        切断検知 --> ICE再起動: iceRestart の offer を送る
         ICE再起動 --> P2P接続中: 成功
-        ICE再起動 --> 作り直し: 失敗・タイムアウト
+        ICE再起動 --> 作り直し: 15 秒以内につながり直さない
         作り直し --> P2P接続中: 新しい offer / answer が成功
     }
 ```
 
+- **ICE 再起動**（#77）は、PeerConnection と DataChannel を保ったまま、経路だけを探し直す。その間もチャットは送れる（状態は open のまま）。
+  - 送る側は、TURN の認証情報を取り直して PeerConnection に反映してから、`iceRestart: true` の offer を送る。受けた側も取り直してから answer を返す。
+  - **期限前**: TURN の認証情報が古くなる時刻（期限の約 8 割）に再起動して、新しい認証情報に切り替える。期限が切れても接続は続く。answer が 15 秒来なければ offer を取り消し、60 秒後に試し直す。TURN を使っていなければ（STUN だけ）行わない。
+  - **不通**: ICE が `failed`、または `disconnected` が 5 秒続いたら再起動する。15 秒以内に `connected` に戻らなければ、作り直す。
+  - どちらの端末も再起動を始められる。両方が同時に送ったら、5-6 と同じく `deviceId` が小さいほうの offer を採用し、大きいほうは自分の offer を rollback して answer を返す。
+  - 開いている接続が無い相手から届いた `iceRestart` の offer は無視する（送った側は answer が来ずに作り直す）。
 - ICE 再起動と作り直しには、offer / answer をやりとりするため、WebSocket が `ready` の状態である必要がある。
 - 同じ端末が WebSocket に再接続すると、サーバーは古い接続を切断する。
 - アプリが背面に回ったときは、設定「バックグラウンドでも通信する」（既定はオン）に従う。
@@ -367,6 +388,7 @@ stateDiagram-v2
 | `GET` | `/healthz` | 不要 | 死活確認 | 接続できるかの確認 |
 | `POST` | `/devices` | 不要 | 端末を登録し、公開鍵を預ける | 初回起動 |
 | `GET` | `/devices/{id}` | 不要 | 名前と公開鍵を取得する | QR を読んだとき、接続の申請を受けたとき |
+| `GET` | `/ice-servers` | `Authorization: Bearer <token>` | ICE サーバー（TURN の一時認証情報）を取得する | `ready` のあと、PeerConnection を作る前と ICE 再起動の前（期限の 8 割を過ぎていれば） |
 
 #### WebSocket（`/ws`、`Authorization: Bearer <token>` が必要）
 
@@ -415,6 +437,30 @@ stateDiagram-v2
 ```
 エラー `404`: `{ "code": "not-found", "message": "device not found" }`
 
+#### `GET /ice-servers`
+WebRTC で使う ICE サーバーと、TURN の一時認証情報を取得する（#77）。`Authorization: Bearer <token>` が必要。
+
+レスポンス `200`（`Cache-Control: no-store`）:
+```json
+{
+  "iceServers": [
+    { "urls": ["turn:turn.example.com:3478?transport=udp", "turn:turn.example.com:3478?transport=tcp"],
+      "username": "1734567890:a1b2c3d4e5f60718",
+      "credential": "base64..." }
+  ],
+  "ttlSeconds": 86400
+}
+```
+- `username` は `<期限の UNIX 秒>:<deviceId>`、`credential` は `base64(HMAC-SHA1(TURN_SECRET, username))`（TURN REST API 方式。coturn の `use-auth-secret` が同じ計算で検証する）。
+- `urls` は常に配列。STUN の項目を返すときは `username` / `credential` を省く。
+- `ttlSeconds` は認証情報の有効期間（秒）。アプリは受け取った時刻から期限を数え、約 8 割を過ぎたら取り直す（端末の時計のずれに左右されない）。
+- TURN が未設定（`TURN_URLS` か `TURN_SECRET` が空）のときは `"iceServers": []`、`ttlSeconds` は 3600。アプリは公開 STUN だけで動く。
+- アプリは、返ってきた内容の前に公開 STUN を常に足す。
+
+エラー: `401`（トークンが無効）、`429`（`rate-limited`。端末ごとに 1 分 10 回まで。`Retry-After` つき）。
+アプリは、どのエラーでも（エンドポイントの無い古いサーバーの `404` も）公開 STUN だけで動き、60 秒は取り直さない。
+認証情報は、サーバーとアプリのどちらもログや例外メッセージに出さない。
+
 ### 6-3. WebSocket API の詳細
 
 - 接続時に `Authorization: Bearer <token>` ヘッダーを付ける。接続は、トークンに対応する `deviceId` に結びつく。
@@ -438,6 +484,9 @@ stateDiagram-v2
 ```jsonc
 // offer / answer
 { "sdp": "v=0\r\no=- ..." }
+
+// ICE 再起動の offer（5-7。#77）。false のときは項目ごと省く
+{ "sdp": "v=0\r\no=- ...", "iceRestart": true }
 
 // candidate
 { "candidate": "candidate:1 1 udp 2122260223 192.168.0.11 54321 typ host ...",
@@ -525,7 +574,9 @@ stateDiagram-v2
 ### 接続まわり
 - **接続の申請の確認**は 60 秒で閉じる。話しかけた側も、60 秒 answer が来なければタイムアウトにする。
 - **ICE candidate**: `setRemoteDescription` の前に届いた candidate は、終わるまで溜めておく。
-- **ICE サーバー**: サーバーは配らない（TURN なし）。同じ Wi-Fi なら STUN なしでもつながる。別の回線同士で試すときは、アプリ側に公開 STUN（例: `stun:stun.l.google.com:19302`）を書く。ただし、直接つながらないネットワークでは接続できない。
+- **ICE サーバー**: 公開 STUN（`stun:stun.l.google.com:19302`）に、signaling サーバーの `GET /ice-servers` で受け取った TURN を足して使う（#77）。取得できないとき（TURN 未設定、古いサーバー、通信の失敗）は公開 STUN だけで動き、同じネットワーク内ならこれまでどおりつながる。
+- **TURN の認証情報の期限**: 受け取った時刻から `ttlSeconds` で数える。PeerConnection を作る前と ICE 再起動の前に、期限の約 8 割を過ぎていれば取り直す（待つのは最大 2 秒。超えたら手元の内容で進む）。開いている接続は、その時刻に ICE 再起動して新しい認証情報に切り替える（5-7）。
+- **中継の強制（開発用）**: debug ビルドを `-PforceTurnRelay=true` で作ると、`iceTransportPolicy = relay`（TURN の中継だけ）になる。同じ Wi-Fi でも TURN を通ることを確かめるため。release では常に無効。
 
 ---
 
@@ -538,6 +589,7 @@ stateDiagram-v2
 2. 起動ログに表示される `ws://<LAN IP>:8080/ws` を、アプリのサーバー設定に入力する。
 3. スマホのブラウザで `http://<LAN IP>:8080/healthz` が開ければ、ネットワーク的に到達できている。開けない場合は、スマホのテザリングに PC と相手の端末をつなぐ。
 4. 平文通信（`http://` / `ws://`）を使うので、アプリ側で許可の設定が必要（[apps/android.md](apps/android.md) を参照）。
+5. TURN を試すときは、coturn を起動し（[services/turn/README.md](../services/turn/README.md)）、signaling サーバーに `TURN_URLS` と `TURN_SECRET` を渡して起動する。設定しなければ TURN なし（STUN だけ）で動く。
 
 完了の確認は、[apps/android.md](apps/android.md) の「完了の確認」を参照。
 
@@ -587,7 +639,7 @@ flowchart LR
 | リポジトリ | GitHub が正。Backlog の Git へ自動ミラー |
 | 送信状態 | 送信中 / 送信済み / 既読 / 送信失敗。相手の `ack` で送信済み、`read` で既読、送ってから 10 秒 ack がなければ失敗。再送は手動 |
 | 本文の長さ | UTF-8 で 4096 バイトまで（1024 文字は必ず入る） |
-| TURN | MVP では使わない |
+| TURN | coturn を signaling とは別プロセスで動かす。認証は TURN REST API 方式の一時認証情報（既定 24 時間）を signaling が発行する。期限前に ICE 再起動して切り替える（v0.3、#77） |
 | 相手がオフライン | メッセージは預からず、接続できない旨を表示する |
 | 履歴 | 端末内のみ |
 | 連絡先の削除・ブロック | MVP では対応しない |
@@ -598,7 +650,8 @@ flowchart LR
 | 既読表示 | 相手が画面で読んだかを表示する |
 | 自動再送 | 送れなかったメッセージを、つながったときに自動で送る |
 | 連絡先の削除・ブロック | 拒否した相手からの申請を、以後受け付けない仕組みも含む |
-| TURN | 直接つながらない回線への対応。知らない相手とは TURN 経由に限定すれば、IP アドレスも隠せる |
+| 知らない相手は中継のみ | 知らない相手とは TURN 経由（relay）に限定して、IP アドレスを隠す（#77 から切り出した別 Issue） |
+| TURN の公開 | TURNS（TLS）と `wss://` への移行、ホスト先、帯域と割り当ての上限の目安 |
 | オフライン対応 | 暗号化したメッセージの預かり（メールボックス）とプッシュ通知 |
 | 前方秘匿性 | 鍵を定期的に作り直す方式（Double Ratchet など） |
 | 端末の再登録 | 機種変更・紛失時の扱い、トークンの再発行 |

@@ -56,6 +56,21 @@ private class FakeRtc(val id: Int, val listener: RtcListener) : RtcPeerConnectio
         calls += "candidate:${candidate.candidate}"
     }
 
+    private var restarts = 0
+
+    override suspend fun createRestartOffer(): String {
+        calls += "restartOffer"
+        return "restart-offer-$id-${restarts++}"
+    }
+
+    override suspend fun rollbackLocalOffer() {
+        calls += "rollback"
+    }
+
+    override fun updateIceServers() {
+        calls += "updateIceServers"
+    }
+
     override fun send(text: String): Boolean {
         sentTexts += text
         return true
@@ -96,7 +111,12 @@ class DefaultPeerConnectorTest {
     private fun cand(name: String) = CandidatePayload(name, "0", 0)
     private fun offerFrom(peer: String) = IncomingSignal.Offer(peer, SdpPayload("remote-offer"))
 
-    private class Env(scope: CoroutineScope, self: String, contacts: ContactRepository) {
+    private class Env(
+        scope: CoroutineScope,
+        self: String,
+        contacts: ContactRepository,
+        iceRefresher: IceServerRefresher = IceServerRefresher.None,
+    ) {
         val signaling = FakeSignalingClient(SignalingState.Ready(self))
         val factory = FakeRtcFactory()
         val unknownOffers = mutableListOf<IncomingSignal.Offer>()
@@ -106,11 +126,15 @@ class DefaultPeerConnectorTest {
             factory = factory,
             scope = scope,
             unknownOfferHandler = { unknownOffers += it },
+            iceRefresher = iceRefresher,
         ).also { it.start() }
     }
 
     private fun TestScope.env(self: String, vararg contacts: String) =
         Env(backgroundScope, self, FakeContacts(*contacts)).also { runCurrent() }
+
+    private fun TestScope.envWithRefresher(self: String, refresher: IceServerRefresher, vararg contacts: String) =
+        Env(backgroundScope, self, FakeContacts(*contacts), refresher).also { runCurrent() }
 
     private suspend fun TestScope.receive(env: Env, signal: IncomingSignal) {
         env.signaling.incoming.emit(signal)
@@ -387,7 +411,7 @@ class DefaultPeerConnectorTest {
     }
 
     @Test
-    fun `ICE が failed になったら、open 前は失敗、open 後は切断になる`() = runTest {
+    fun `ICE が failed になったら、open 前は失敗、open 後は再起動してつながり直さなければ切断になる`() = runTest {
         val env = env(small, large, "4444444444444444")
         val connecting = env.connector.connect(large)
         val opened = env.connector.connect("4444444444444444")
@@ -401,11 +425,17 @@ class DefaultPeerConnectorTest {
         runCurrent()
 
         assertEquals(PeerState.Failed(PeerFailure.ConnectionFailed), connecting.state.value)
+        assertEquals(PeerState.Open, opened.state.value) // ICE 再起動を試している
+        assertTrue("restartOffer" in rtc2.calls)
+
+        advanceTimeBy(ICE_RESTART_TIMEOUT_MILLIS + 1)
+        runCurrent()
         assertEquals(PeerState.Disconnected, opened.state.value)
+        assertTrue(rtc2.closed)
     }
 
     @Test
-    fun `ICE が disconnected のまま猶予を過ぎたら切断、戻れば切断にしない`() = runTest {
+    fun `ICE が disconnected のまま猶予を過ぎたら再起動し、つながり直さなければ切断、戻れば切断にしない`() = runTest {
         val env = env(small, large, "4444444444444444")
         val lost = env.connector.connect(large)
         val recovered = env.connector.connect("4444444444444444")
@@ -424,6 +454,12 @@ class DefaultPeerConnectorTest {
         assertEquals(PeerState.Open, lost.state.value)
 
         advanceTimeBy(1_001)
+        runCurrent()
+        assertEquals(PeerState.Open, lost.state.value) // 猶予を過ぎたので ICE 再起動を試している
+        assertTrue("restartOffer" in rtc1.calls)
+        assertFalse("restartOffer" in rtc2.calls)
+
+        advanceTimeBy(ICE_RESTART_TIMEOUT_MILLIS + 1)
         runCurrent()
         assertEquals(PeerState.Disconnected, lost.state.value)
         assertEquals(PeerState.Open, recovered.state.value)
@@ -459,5 +495,267 @@ class DefaultPeerConnectorTest {
         receive(env, IncomingSignal.Answer(large, SdpPayload("x")))
         assertTrue(env.factory.created.isEmpty())
         assertTrue(env.connector.sessions.value.isEmpty())
+    }
+
+    // --- ICE サーバーの取り直し（#77） ---
+
+    @Test
+    fun `話しかける側は PeerConnection を作る前に ICE サーバーの期限を確かめる`() = runTest {
+        lateinit var env: Env
+        val createdAtRefresh = mutableListOf<Int>()
+        env = envWithRefresher(small, { createdAtRefresh += env.factory.created.size }, large)
+
+        env.connector.connect(large)
+        runCurrent()
+
+        assertEquals(listOf(0), createdAtRefresh) // 取り直しの時点では、まだ作っていない
+        assertEquals(1, env.factory.created.size)
+    }
+
+    @Test
+    fun `受ける側も answer の PeerConnection を作る前に ICE サーバーの期限を確かめる`() = runTest {
+        lateinit var env: Env
+        val createdAtRefresh = mutableListOf<Int>()
+        env = envWithRefresher(large, { createdAtRefresh += env.factory.created.size }, small)
+
+        receive(env, offerFrom(small))
+
+        assertEquals(listOf(0), createdAtRefresh)
+        assertEquals(1, env.signaling.sent.filterIsInstance<OutgoingSignal.Answer>().size)
+    }
+
+    @Test
+    fun `ICE サーバーの取り直しが上限を超えたら待たずに接続を続ける`() = runTest {
+        val env = envWithRefresher(small, { kotlinx.coroutines.awaitCancellation() }, large)
+
+        env.connector.connect(large)
+        runCurrent()
+        assertTrue(env.factory.created.isEmpty()) // 待っている
+
+        advanceTimeBy(ICE_REFRESH_TIMEOUT_MILLIS + 1)
+        runCurrent()
+        assertEquals(1, env.factory.created.size)
+        assertEquals(OutgoingSignal.Offer(large, SdpPayload("offer-0")), env.signaling.sent.single())
+    }
+
+    @Test
+    fun `ICE サーバーの取り直しが例外で失敗しても接続を続ける`() = runTest {
+        val env = envWithRefresher(small, { error("boom") }, large)
+
+        val session = env.connector.connect(large)
+        runCurrent()
+
+        assertEquals(1, env.factory.created.size)
+        assertEquals(PeerState.Connecting, session.state.value)
+    }
+
+    // --- ICE 再起動（#77） ---
+
+    /** 期限（[staleIn]）を外から動かせる refresher。取り直しのたびに [onRefresh] を呼ぶ。 */
+    private class FakeRefresher(var staleIn: Long? = null) : IceServerRefresher {
+        var refreshes = 0
+        var onRefresh: FakeRefresher.() -> Unit = {}
+        override suspend fun refreshIfStale() {
+            refreshes++
+            onRefresh()
+        }
+        override fun millisUntilStale(): Long? = staleIn
+    }
+
+    private fun restartOfferFrom(peer: String) = IncomingSignal.Offer(peer, SdpPayload("remote-restart", iceRestart = true))
+
+    /** 話しかける側として open まで進める。 */
+    private suspend fun TestScope.openAsCaller(env: Env, peer: String): Pair<PeerSession, FakeRtc> {
+        val session = env.connector.connect(peer)
+        runCurrent()
+        receive(env, IncomingSignal.Answer(peer, SdpPayload("remote-answer")))
+        val rtc = env.factory.created.last()
+        rtc.listener.onChannelOpen()
+        runCurrent()
+        return session to rtc
+    }
+
+    private fun Env.restartOffersSent() =
+        signaling.sent.filterIsInstance<OutgoingSignal.Offer>().filter { it.payload.iceRestart }
+
+    @Test
+    fun `認証情報が古くなる時刻に、取り直してから ICE 再起動の offer を送り、answer で今の接続のまま続ける`() = runTest {
+        val refresher = FakeRefresher(staleIn = 10_000)
+        val env = envWithRefresher(small, refresher, large)
+        val (session, rtc) = openAsCaller(env, large)
+        refresher.onRefresh = { staleIn = 20_000 } // 開始時の取り直しのあとから効かせる
+        val refreshesAtOpen = refresher.refreshes
+
+        advanceTimeBy(10_001)
+        runCurrent()
+
+        assertEquals(refreshesAtOpen + 1, refresher.refreshes)
+        assertEquals(listOf("updateIceServers", "restartOffer"), rtc.calls.takeLast(2))
+        assertEquals(
+            listOf(OutgoingSignal.Offer(large, SdpPayload("restart-offer-0-0", iceRestart = true))),
+            env.restartOffersSent(),
+        )
+
+        receive(env, IncomingSignal.Candidate(large, cand("new1"))) // answer より前の新しい candidate は溜める
+        receive(env, IncomingSignal.Answer(large, SdpPayload("restart-answer")))
+        assertEquals(listOf("acceptAnswer:restart-answer", "candidate:new1"), rtc.calls.takeLast(2))
+        assertEquals(PeerState.Open, session.state.value)
+        assertEquals(1, env.factory.created.size) // 作り直していない
+        assertTrue(session.send("still-open"))
+
+        // 次の期限（20 秒後）にも再起動する
+        advanceTimeBy(20_001)
+        runCurrent()
+        assertEquals(2, env.restartOffersSent().size)
+    }
+
+    @Test
+    fun `認証情報を取り直せなければ期限前の再起動はせず、あとでもう一度試す`() = runTest {
+        val refresher = FakeRefresher(staleIn = 10_000)
+        val env = envWithRefresher(small, refresher, large)
+        openAsCaller(env, large)
+        refresher.onRefresh = { staleIn = 0 } // 開始時の取り直しのあとから効かせる
+
+        advanceTimeBy(10_001)
+        runCurrent()
+        assertTrue(env.restartOffersSent().isEmpty())
+
+        refresher.onRefresh = { staleIn = 30_000 }
+        advanceTimeBy(ICE_RESTART_RETRY_MILLIS)
+        runCurrent()
+        assertEquals(1, env.restartOffersSent().size)
+    }
+
+    @Test
+    fun `TURN の認証情報がなければ、期限による再起動はしない`() = runTest {
+        val env = envWithRefresher(small, FakeRefresher(staleIn = null), large)
+        openAsCaller(env, large)
+
+        advanceTimeBy(24 * 60 * 60 * 1000L)
+        runCurrent()
+
+        assertTrue(env.restartOffersSent().isEmpty())
+    }
+
+    @Test
+    fun `期限前の再起動に answer が来なければ取り消して、接続は続けたままあとで試し直す`() = runTest {
+        val refresher = FakeRefresher(staleIn = 10_000)
+        val env = envWithRefresher(small, refresher, large)
+        val (session, rtc) = openAsCaller(env, large)
+        refresher.onRefresh = { staleIn = 50_000 } // 開始時の取り直しのあとから効かせる
+
+        advanceTimeBy(10_001)
+        runCurrent()
+        advanceTimeBy(ICE_RESTART_TIMEOUT_MILLIS)
+        runCurrent()
+
+        assertEquals("rollback", rtc.calls.last())
+        assertEquals(PeerState.Open, session.state.value)
+
+        advanceTimeBy(ICE_RESTART_RETRY_MILLIS)
+        runCurrent()
+        assertEquals(2, env.restartOffersSent().size)
+    }
+
+    @Test
+    fun `相手から ICE 再起動の offer が届いたら、作り直さずに取り直してから answer を返す`() = runTest {
+        val refresher = FakeRefresher()
+        val env = envWithRefresher(large, refresher, small)
+        receive(env, offerFrom(small))
+        val rtc = env.factory.created.single()
+        rtc.listener.onChannelOpen()
+        runCurrent()
+        val session = env.connector.sessions.value.getValue(small)
+        val refreshesAtOpen = refresher.refreshes
+
+        receive(env, restartOfferFrom(small))
+
+        assertEquals(refreshesAtOpen + 1, refresher.refreshes)
+        assertEquals(listOf("updateIceServers", "acceptOffer:remote-restart"), rtc.calls.takeLast(2))
+        assertEquals(OutgoingSignal.Answer(small, SdpPayload("answer-0")), env.signaling.sent.last())
+        assertEquals(1, env.factory.created.size)
+        assertSame(session, env.connector.sessions.value[small])
+        assertEquals(PeerState.Open, session.state.value)
+    }
+
+    @Test
+    fun `開いている session が無い相手からの ICE 再起動の offer は無視する`() = runTest {
+        val env = env(large, small)
+
+        receive(env, restartOfferFrom(small))
+        receive(env, restartOfferFrom("9999999999999999")) // 連絡先にいない相手
+
+        assertTrue(env.factory.created.isEmpty())
+        assertTrue(env.unknownOffers.isEmpty())
+        assertTrue(env.signaling.sent.isEmpty())
+    }
+
+    @Test
+    fun `ICE 再起動の offer がぶつかったら、deviceId が小さいほうは相手の offer を無視する`() = runTest {
+        val refresher = FakeRefresher(staleIn = 10_000)
+        val env = envWithRefresher(small, refresher, large)
+        val (_, rtc) = openAsCaller(env, large)
+        refresher.onRefresh = { staleIn = 50_000 } // 開始時の取り直しのあとから効かせる
+        advanceTimeBy(10_001)
+        runCurrent()
+
+        receive(env, restartOfferFrom(large))
+
+        assertFalse(rtc.calls.any { it.startsWith("acceptOffer") })
+        assertFalse("rollback" in rtc.calls)
+    }
+
+    @Test
+    fun `ICE 再起動の offer がぶつかったら、deviceId が大きいほうは自分の offer を取り消して answer を返す`() = runTest {
+        val refresher = FakeRefresher(staleIn = 10_000)
+        val env = envWithRefresher(large, refresher, small)
+        val (session, rtc) = openAsCaller(env, small)
+        refresher.onRefresh = { staleIn = 50_000 } // 開始時の取り直しのあとから効かせる
+        advanceTimeBy(10_001)
+        runCurrent()
+
+        receive(env, restartOfferFrom(small))
+
+        assertTrue(rtc.calls.containsAll(listOf("rollback", "acceptOffer:remote-restart")))
+        assertTrue(rtc.calls.indexOf("rollback") < rtc.calls.indexOf("acceptOffer:remote-restart"))
+        assertTrue(env.signaling.sent.last() is OutgoingSignal.Answer)
+
+        // 取り消した offer の answer 待ちは終わっている（時間が過ぎても rollback し直さない）
+        advanceTimeBy(ICE_RESTART_TIMEOUT_MILLIS + 1)
+        runCurrent()
+        assertEquals(1, rtc.calls.count { it == "rollback" })
+        assertEquals(PeerState.Open, session.state.value)
+    }
+
+    @Test
+    fun `経路が切れても、ICE 再起動でつながり直せば open のまま`() = runTest {
+        val env = env(small, large)
+        val (session, rtc) = openAsCaller(env, large)
+
+        rtc.listener.onConnectionState(RtcConnectionState.Failed)
+        runCurrent()
+        assertEquals(1, env.restartOffersSent().size)
+
+        receive(env, IncomingSignal.Answer(large, SdpPayload("restart-answer")))
+        rtc.listener.onConnectionState(RtcConnectionState.Connected)
+        runCurrent()
+
+        advanceTimeBy(ICE_RESTART_TIMEOUT_MILLIS * 2)
+        runCurrent()
+        assertEquals(PeerState.Open, session.state.value)
+        assertFalse(rtc.closed)
+        assertEquals(1, env.factory.created.size)
+    }
+
+    @Test
+    fun `経路が切れたときに再起動の offer を送れなければ、すぐ切断にする`() = runTest {
+        val env = env(small, large)
+        val (session, rtc) = openAsCaller(env, large)
+
+        env.signaling.state.value = SignalingState.Connecting(1)
+        rtc.listener.onConnectionState(RtcConnectionState.Failed)
+        runCurrent()
+
+        assertEquals(PeerState.Disconnected, session.state.value)
     }
 }

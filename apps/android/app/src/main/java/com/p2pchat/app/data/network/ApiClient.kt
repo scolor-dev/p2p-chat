@@ -5,7 +5,8 @@ import com.p2pchat.app.data.settings.ServerSettings
 /**
  * signaling サーバーの HTTP API。
  *
- * 接続の確認（`GET /healthz`）、端末の登録（`POST /devices`）、端末の取得（`GET /devices/{id}`）。
+ * 接続の確認（`GET /healthz`）、端末の登録（`POST /devices`）、端末の取得（`GET /devices/{id}`）、
+ * ICE サーバーの取得（`GET /ice-servers`）。
  */
 interface ApiClient {
     /** [server] の `GET /healthz` を呼び、200 が返れば成功。失敗の理由は例外で返す。 */
@@ -27,7 +28,46 @@ interface ApiClient {
      * 存在しない `deviceId` なら [ApiException]（status 404）。ほかの失敗は [registerDevice] と同じ。
      */
     suspend fun getDevice(server: ServerSettings, deviceId: String): Result<RemoteDevice>
+
+    /**
+     * [server] の `GET /ice-servers` を `Authorization: Bearer <token>` つきで呼び、
+     * WebRTC で使う STUN / TURN と、その一時認証情報の有効期間を取得する（#77）。
+     *
+     * 失敗の理由は例外で返す。401（token が無効）や 404（エンドポイントの無い古いサーバー）は [ApiException]、
+     * 到達できない・応答が読めないときは [java.io.IOException]。例外のメッセージに認証情報は入れない。
+     *
+     * 既定の実装は「対応していない」で失敗する（テスト用の偽物が実装しなくて済むように）。
+     * 呼び出し側は、失敗を STUN のみへのフォールバックとして扱う。
+     */
+    suspend fun getIceServers(server: ServerSettings, token: String): Result<IceServersResponse> =
+        Result.failure(UnsupportedOperationException("getIceServers は実装されていません"))
 }
+
+/**
+ * `GET /ice-servers` の 1 項目。[urls] は `stun:` / `turn:` / `turns:` の URL。
+ * STUN の項目は [username] と [credential] が null。
+ * [toString] には username と credential を出さない（ログや例外メッセージに混ざらないように）。
+ */
+data class IceServerEntry(
+    val urls: List<String>,
+    val username: String? = null,
+    val credential: String? = null,
+) {
+    override fun toString(): String =
+        "IceServerEntry(urls=$urls, username=${username?.let { "***" }}, credential=${credential?.let { "***" }})"
+}
+
+/**
+ * `GET /ice-servers` の結果（`200`）。
+ *
+ * ```json
+ * { "iceServers": [{ "urls": ["turn:host:3478"], "username": "...", "credential": "..." }], "ttlSeconds": 86400 }
+ * ```
+ *
+ * [ttlSeconds] は認証情報の有効期間（受け取った時点からの秒数）。サーバーで TURN が未設定なら、
+ * [iceServers] は STUN だけ、または空になる。
+ */
+data class IceServersResponse(val iceServers: List<IceServerEntry>, val ttlSeconds: Long)
 
 /** `GET /devices/{id}` の結果。[publicKey] は X.509（DER）を base64 にした値。 */
 data class RemoteDevice(val deviceId: String, val name: String, val publicKey: String)

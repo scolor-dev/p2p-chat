@@ -179,4 +179,100 @@ class OkHttpApiClientTest {
 
         assertTrue(result.exceptionOrNull() is IOException)
     }
+
+    // --- GET /ice-servers（#77） ---
+
+    @Test
+    fun getIceServersが200ならSTUNとTURNと期限を返しBearerつきのGETで呼ぶ() = runTest {
+        server.enqueue(
+            MockResponse.Builder().code(200).body(
+                """
+                {"iceServers":[
+                  {"urls":["stun:stun.example.com:3478"]},
+                  {"urls":["turn:turn.example.com:3478?transport=udp","turns:turn.example.com:5349"],
+                   "username":"1734567890:a1b2","credential":"c2VjcmV0"}
+                ],"ttlSeconds":86400}
+                """.trimIndent(),
+            ).build(),
+        )
+
+        val result = apiClient.getIceServers(serverSettings(), "tok123").getOrThrow()
+
+        assertEquals(
+            IceServersResponse(
+                listOf(
+                    IceServerEntry(listOf("stun:stun.example.com:3478")),
+                    IceServerEntry(
+                        listOf("turn:turn.example.com:3478?transport=udp", "turns:turn.example.com:5349"),
+                        "1734567890:a1b2",
+                        "c2VjcmV0",
+                    ),
+                ),
+                86400,
+            ),
+            result,
+        )
+        val request = server.takeRequest()
+        assertEquals("GET", request.method)
+        assertEquals("/ice-servers", request.url.encodedPath)
+        assertEquals("Bearer tok123", request.headers["Authorization"])
+    }
+
+    @Test
+    fun getIceServersでTURN未設定なら空のリストを返す() = runTest {
+        server.enqueue(MockResponse.Builder().code(200).body("""{"iceServers":[],"ttlSeconds":86400}""").build())
+
+        val result = apiClient.getIceServers(serverSettings(), "t").getOrThrow()
+
+        assertEquals(IceServersResponse(emptyList(), 86400), result)
+    }
+
+    @Test
+    fun getIceServersが401ならApiException() = runTest {
+        server.enqueue(MockResponse.Builder().code(401).body("""{"code":"unauthorized","message":"bad token"}""").build())
+
+        val e = apiClient.getIceServers(serverSettings(), "t").exceptionOrNull() as ApiException
+
+        assertEquals(401, e.status)
+        assertEquals("unauthorized", e.code)
+    }
+
+    @Test
+    fun getIceServersが404ならApiException() = runTest {
+        server.enqueue(MockResponse.Builder().code(404).body("404 page not found").build())
+
+        val e = apiClient.getIceServers(serverSettings(), "t").exceptionOrNull() as ApiException
+
+        assertEquals(404, e.status)
+    }
+
+    @Test
+    fun getIceServersで応答が壊れていると失敗し認証情報を例外に含めない() = runTest {
+        server.enqueue(
+            MockResponse.Builder().code(200)
+                .body("""{"iceServers":[{"urls":"turn:x","username":"user1","credential":"secretcred"}]""").build(),
+        )
+
+        val e = apiClient.getIceServers(serverSettings(), "t").exceptionOrNull()!!
+
+        assertTrue(e is IOException)
+        assertTrue(!e.toString().contains("secretcred"))
+        assertTrue(!e.toString().contains("user1"))
+    }
+
+    @Test
+    fun getIceServersでttlSecondsが無ければ失敗() = runTest {
+        server.enqueue(MockResponse.Builder().code(200).body("""{"iceServers":[]}""").build())
+
+        assertTrue(apiClient.getIceServers(serverSettings(), "t").exceptionOrNull() is IOException)
+    }
+
+    @Test
+    fun IceServerEntryのtoStringにusernameとcredentialを出さない() {
+        val text = IceServerEntry(listOf("turn:x"), "user1", "secretcred").toString()
+
+        assertTrue(text.contains("turn:x"))
+        assertTrue(!text.contains("user1"))
+        assertTrue(!text.contains("secretcred"))
+    }
 }

@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * - 連絡先にいる相手の offer だけ自動で受け入れる（5-3）。いない相手は [unknownOfferHandler] に渡す（既定は無視。#27 が差し込む）。
  * - 自分の offer が通っている最中に相手の offer が届いたら、session の中で衝突を解決する（5-6）。
+ * - ICE 再起動の offer（`iceRestart`。#77）は、開いている session にだけ渡す。
  */
 class DefaultPeerConnector(
     private val signaling: SignalingClient,
@@ -31,6 +32,11 @@ class DefaultPeerConnector(
     private val unknownOfferHandler: UnknownOfferHandler = UnknownOfferHandler.Ignore,
     private val timeoutMillis: Long = CONNECT_TIMEOUT_MILLIS,
     private val iceDisconnectedGraceMillis: Long = ICE_DISCONNECTED_GRACE_MILLIS,
+    /** 各 session が PeerConnection を作る直前と ICE 再起動の直前に、TURN の認証情報の期限を確かめる（#77）。 */
+    private val iceRefresher: IceServerRefresher = IceServerRefresher.None,
+    private val iceRefreshTimeoutMillis: Long = ICE_REFRESH_TIMEOUT_MILLIS,
+    private val iceRestartTimeoutMillis: Long = ICE_RESTART_TIMEOUT_MILLIS,
+    private val iceRestartRetryMillis: Long = ICE_RESTART_RETRY_MILLIS,
 ) : PeerConnector {
     private val _sessions = MutableStateFlow<Map<String, PeerSession>>(emptyMap())
     private val _accepted = MutableSharedFlow<PeerSession>(extraBufferCapacity = 16)
@@ -78,6 +84,10 @@ class DefaultPeerConnector(
             iceDisconnectedGraceMillis = iceDisconnectedGraceMillis,
             remoteOffer = offer,
             initialRemoteCandidates = candidates,
+            iceRefresher = iceRefresher,
+            iceRefreshTimeoutMillis = iceRefreshTimeoutMillis,
+            iceRestartTimeoutMillis = iceRestartTimeoutMillis,
+            iceRestartRetryMillis = iceRestartRetryMillis,
         )
         if (self == null) session.abort(PeerFailure.SignalingUnavailable) else session.start()
         return session
@@ -103,8 +113,14 @@ class DefaultPeerConnector(
     }
 
     private suspend fun handleOffer(offer: IncomingSignal.Offer) {
-        // 自分も offer を出している最中なら、衝突の解決は session が決める
         val existing = _sessions.value[offer.from] as? DefaultPeerSession
+        // ICE 再起動の offer（#77）は、開いている session にだけ渡す。新しい接続は作らない。
+        // 開いている session が無ければ無視する（相手の再起動は answer が来ずに終わり、相手が作り直す）
+        if (offer.payload.iceRestart) {
+            if (existing != null && existing.state.value == PeerState.Open) existing.onSignal(offer)
+            return
+        }
+        // 自分も offer を出している最中なら、衝突の解決は session が決める
         if (existing != null && existing.awaitingAnswer && !existing.state.value.isTerminal) {
             existing.onSignal(offer)
             return

@@ -1,6 +1,7 @@
 package com.p2pchat.app.data.peer
 
 import android.content.Context
+import com.p2pchat.app.data.ice.IceConfig
 import com.p2pchat.app.data.signaling.CandidatePayload
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.webrtc.DataChannel
@@ -20,11 +21,12 @@ import kotlin.coroutines.resumeWithException
  * libwebrtc（stream-webrtc-android）で [RtcPeerConnection] を作る。端末の中でしか動かせないので、ユニットテストの対象外。
  * 状態遷移や offer / answer の取り回しは [DefaultPeerSession] にあり、ここは libwebrtc の呼び出しを包むだけ。
  *
- * TURN は使わない（MVP）。STUN は [stunUrls]（既定は Google の公開 STUN）。
+ * ICE サーバーは、作るたびに [iceConfig] から読む（#77）。実体は [com.p2pchat.app.data.ice.IceServerProvider.current] で、
+ * TURN の一時認証情報が取れていれば STUN / TURN、取れていなければ公開 STUN だけになる。
  */
 class WebRtcPeerConnectionFactory(
     context: Context,
-    private val stunUrls: List<String> = listOf("stun:stun.l.google.com:19302"),
+    private val iceConfig: () -> IceConfig = { IceConfig.STUN_ONLY },
 ) : RtcPeerConnectionFactory {
     private val appContext = context.applicationContext
 
@@ -36,24 +38,35 @@ class WebRtcPeerConnectionFactory(
         PeerConnectionFactory.builder().createPeerConnectionFactory()
     }
 
-    override fun create(listener: RtcListener): RtcPeerConnection {
-        val iceServers = stunUrls.map { PeerConnection.IceServer.builder(it).createIceServer() }
-        val config = PeerConnection.RTCConfiguration(iceServers).apply {
-            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+    override fun create(listener: RtcListener): RtcPeerConnection =
+        WebRtcPeerConnection(factory, ::rtcConfiguration, listener)
+
+    /** 呼ぶたびに [iceConfig] を読み直す（ICE 再起動の前に、新しい認証情報を反映するため）。 */
+    private fun rtcConfiguration(): PeerConnection.RTCConfiguration {
+        val ice = iceConfig()
+        val iceServers = ice.servers.map { server ->
+            PeerConnection.IceServer.builder(server.urls).apply {
+                server.username?.let { setUsername(it) }
+                server.credential?.let { setPassword(it) }
+            }.createIceServer()
         }
-        return WebRtcPeerConnection(factory, config, listener)
+        return PeerConnection.RTCConfiguration(iceServers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            // 開発用: TURN の中継だけを使う（同じ Wi-Fi でも直接はつながらない）
+            if (ice.relayOnly) iceTransportsType = PeerConnection.IceTransportsType.RELAY
+        }
     }
 }
 
 internal class WebRtcPeerConnection(
     factory: PeerConnectionFactory,
-    config: PeerConnection.RTCConfiguration,
+    private val configuration: () -> PeerConnection.RTCConfiguration,
     private val listener: RtcListener,
 ) : RtcPeerConnection {
     @Volatile private var channel: DataChannel? = null
 
     private val peerConnection: PeerConnection = factory.createPeerConnection(
-        config,
+        configuration(),
         object : PeerConnection.Observer {
             override fun onIceCandidate(candidate: IceCandidate) {
                 listener.onLocalCandidate(CandidatePayload(candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex))
@@ -135,6 +148,23 @@ internal class WebRtcPeerConnection(
             IceCandidate(candidate.sdpMid, candidate.sdpMLineIndex, candidate.candidate),
         )
         check(ok) { "candidate を追加できませんでした" }
+    }
+
+    override suspend fun createRestartOffer(): String {
+        // 次の offer で ICE の ufrag / pwd を変え、経路を探し直す（DataChannel と DTLS はそのまま）
+        peerConnection.restartIce()
+        val offer = suspendSdp { peerConnection.createOffer(it, MediaConstraints()) }
+        setLocal(offer)
+        return offer.description
+    }
+
+    override suspend fun rollbackLocalOffer() {
+        setLocal(SessionDescription(SessionDescription.Type.ROLLBACK, ""))
+    }
+
+    override fun updateIceServers() {
+        // 反映できなかったときは、今の設定のまま続ける（再起動は古い設定で行われる）
+        peerConnection.setConfiguration(configuration())
     }
 
     override fun send(text: String): Boolean {

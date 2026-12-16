@@ -157,6 +157,7 @@ class FakeWebRtcNetwork {
         }
 
         override suspend fun acceptOffer(sdp: String): String {
+            if (sdp.startsWith("restart:")) return "restart-answer:$id"
             val offerer = all.first { it.id == sdp.removePrefix("offer:").toInt() }
             remote = offerer
             offerer.remote = this
@@ -165,6 +166,7 @@ class FakeWebRtcNetwork {
         }
 
         override suspend fun acceptAnswer(sdp: String) {
+            if (sdp.startsWith("restart-answer:")) return
             val answerer = all.first { it.id == sdp.removePrefix("answer:").toInt() }
             check(remote === answerer) { "対になっていない" }
             channelsOpened++
@@ -176,6 +178,11 @@ class FakeWebRtcNetwork {
         }
 
         override suspend fun addRemoteCandidate(candidate: CandidatePayload) = Unit
+
+        // ICE 再起動（#77）は経路を探し直すだけなので、この偽物では対を変えない
+        override suspend fun createRestartOffer(): String = "restart:$id"
+        override suspend fun rollbackLocalOffer() = Unit
+        override fun updateIceServers() = Unit
 
         override fun send(text: String): Boolean {
             val peer = remote ?: return false

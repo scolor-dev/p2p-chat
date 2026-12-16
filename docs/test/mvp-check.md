@@ -29,6 +29,10 @@
 | 補 | 相手がオンラインでないとき PeerOffline | 必要（実サーバーの `error`） | `DefaultPeerConnectorTest` / `ChatViewModelTest` | 「相手が WebSocket につながっていないと PeerOffline になり…」 | 未実施 |
 | 補 | 改ざん・鍵違いの msg を捨て、警告を出す | 画面の警告の見え方のみ必要 | `IncomingMessageHandlerTest` / `ChatViewModelTest` / `AesGcmMessageCipherTest` | 「暗号文が改ざんされた msg は捨てられ…」、「別の鍵で暗号化された msg も捨てられ…」 | 未実施 |
 | 9 | サーバーの IP・ポートをアプリ内で入力・変更できる | 必要（実機の入力、平文通信の許可） | `SettingsViewModelTest` / `DataStoreServerSettingsRepositoryTest` | なし | 未実施 |
+| 10a | 中継を強制した状態で、同じ Wi-Fi でもチャットできる（TURN。#77） | 必要（coturn、実 WebRTC の relay） | `DefaultIceServerProviderTest`（`relayOnly`）/ `OkHttpApiClientTest`（`/ice-servers`）/ signaling の `turn_test.go`（認証情報の既知の値） | なし | 未実施 |
+| 10b | TURN を止めたとき、これまでどおりの接続（STUN）に戻る | 必要（実サーバー、実回線） | `DefaultIceServerProviderTest`（失敗・401・404・空のリストで STUN のみ）/ `turn_test.go`（TURN 未設定で空） | なし | 未実施 |
+| 10c | 認証情報の期限が来ても、ICE 再起動で切り替わって接続が続く | 必要（実 WebRTC の ICE 再起動、coturn） | `DefaultPeerConnectorTest`（期限前の再起動、answer が来ないとき、ぶつかったとき）/ `DefaultIceServerProviderTest`（`millisUntilRefresh`） | なし | 未実施 |
+| 10d | 回線が変わらずに経路だけ切れたとき（coturn の再起動など）、ICE 再起動でつながり直す（作り直さない） | 必要（実 WebRTC、coturn） | `DefaultPeerConnectorTest`（「経路が切れても、ICE 再起動でつながり直せば open のまま」ほか） | なし | 未実施 |
 
 ## 2. 今回の自動テストで確かめたこと / 確かめていないこと
 
@@ -108,6 +112,24 @@
 1. 設定画面で IP・ポートを変更して保存する（誤った値 → 正しい値）。
 2. **期待**: 誤った値では接続の確認が失敗し、正しい値では成功する。保存後は再接続される。
 
+### 項目 10: TURN（#77）
+準備:
+- 端末から届く Linux マシンで coturn を起動する（`services/turn/README.md`）。
+- signaling サーバーを `TURN_URLS="turn:<TURN の IP>:3478?transport=udp,turn:<TURN の IP>:3478?transport=tcp"` と、coturn と同じ `TURN_SECRET` で起動する。起動ログに `TURN enabled` が出ることを確かめる。
+
+1. **10a 中継の強制**: A・B に `./gradlew installDebug -PforceTurnRelay=true` で入れたアプリを使う。同じ Wi-Fi で、A から B に話しかけてチャットする。
+   - **期待**: 送受信できる。coturn のログ（`journalctl -u coturn`）に、A・B の割り当て（`ALLOCATE`）が出る。
+   - 参考: coturn を止めた状態だと、中継を強制したアプリはつながらない（TURN を通っていることの裏付け）。
+2. **10b TURN を止める**: 通常のビルド（`-PforceTurnRelay` なし）に戻す。次の 2 通りでチャットする。
+   - signaling サーバーを `TURN_URLS` / `TURN_SECRET` なしで起動し直す（TURN 未設定）。
+   - signaling は TURN ありのまま、coturn だけを止める（`sudo systemctl stop coturn`）。
+   - **期待**: どちらも、これまでどおり同じ Wi-Fi でつながり、送受信できる。
+3. **10c 期限での切り替え**: signaling サーバーを `TURN_TTL=2m` で起動し、中継を強制したアプリで A・B をつなぐ。チャット画面を開いたまま 3 分以上待ち、その間と後に何度か送る。
+   - **期待**: 途中で「再接続中」にならず、送受信が続く（期限の約 8 割、約 96 秒で ICE 再起動して新しい認証情報に切り替わる）。coturn のログに、新しい username での割り当てが出る。
+4. **10d 経路が切れたとき**: 中継を強制したアプリで A・B をつなぎ、coturn を再起動する（`sudo systemctl restart coturn`）。
+   - **期待**: 数秒〜15 秒ほど送れない時間のあと、「再接続中」にならずに送受信が戻る（ICE 再起動で新しい割り当てにつながり直す）。
+   - 注意: Wi-Fi の切り替えなど回線そのものが変わったときは、ICE 再起動ではなく作り直しになる（#29 の動作。項目 7 で確かめる）。
+
 ## 4. 結果の記録欄
 
 | 日付 | 確認者 | 端末（A / B）と OS | 項目 | 結果（○ / ×） | メモ・不具合の Issue |
@@ -122,3 +144,7 @@
 | 未実施 | | | 6 | | |
 | 未実施 | | | 7 | | |
 | 未実施 | | | 9 | | |
+| 未実施 | | | 10a | | |
+| 未実施 | | | 10b | | |
+| 未実施 | | | 10c | | |
+| 未実施 | | | 10d | | |

@@ -15,10 +15,23 @@ import (
 	"github.com/scolor-dev/p2p-chat/services/signaling/internal/device"
 	"github.com/scolor-dev/p2p-chat/services/signaling/internal/signaling"
 	"github.com/scolor-dev/p2p-chat/services/signaling/internal/store"
+	"github.com/scolor-dev/p2p-chat/services/signaling/internal/turn"
 )
 
 func main() {
 	addr := env("SIGNALING_ADDR", ":8080")
+
+	turnCfg, err := turn.LoadConfig(os.Getenv)
+	if err != nil {
+		slog.Error("invalid TURN settings", "err", err)
+		os.Exit(1)
+	}
+	switch {
+	case turnCfg.Enabled():
+		slog.Info("TURN enabled", "urls", turnCfg.URLs, "ttl", turnCfg.TTL.String()) // 秘密は出さない
+	case turnCfg.Partial():
+		slog.Warn("TURN disabled: set both TURN_URLS and TURN_SECRET")
+	}
 
 	db, err := store.Open(env("DB_PATH", "data/p2p-chat.db"))
 	if err != nil {
@@ -37,6 +50,7 @@ func main() {
 	mux.HandleFunc("POST /devices", devices.Register)
 	mux.HandleFunc("GET /devices/{id}", devices.Get)
 	mux.HandleFunc("GET /ws", auth.Require(db, hub.ServeWS()))
+	mux.HandleFunc("GET /ice-servers", auth.Require(db, turn.NewHandler(turnCfg).ServeICEServers))
 
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 
