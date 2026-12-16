@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * [PeerSession] の実体。offer / answer / candidate の取り回し、offer の衝突解決、candidate の保留、
@@ -39,6 +40,9 @@ internal class DefaultPeerSession(
     /** null なら話しかける側（offer を送る）。非 null なら受ける側で、この offer に answer を返す。 */
     private val remoteOffer: IncomingSignal.Offer? = null,
     initialRemoteCandidates: List<CandidatePayload> = emptyList(),
+    /** PeerConnection を作る直前に、TURN の認証情報の期限を確かめる（#77）。 */
+    private val iceRefresher: IceServerRefresher = IceServerRefresher.None,
+    private val iceRefreshTimeoutMillis: Long = ICE_REFRESH_TIMEOUT_MILLIS,
 ) : PeerSession {
 
     private sealed interface Event {
@@ -157,6 +161,7 @@ internal class DefaultPeerSession(
     private suspend fun begin() {
         val offer = remoteOffer
         if (offer == null) {
+            refreshIceServers()
             val conn = newConnection()
             val sdp = conn.createOffer()
             if (!signaling.send(OutgoingSignal.Offer(peerDeviceId, SdpPayload(sdp)))) {
@@ -172,7 +177,10 @@ internal class DefaultPeerSession(
 
     /** 相手の offer を受け入れて answer を返す。 */
     private suspend fun answer(offer: IncomingSignal.Offer) {
-        val conn = pc ?: newConnection()
+        val conn = pc ?: run {
+            refreshIceServers()
+            newConnection()
+        }
         val sdp = conn.acceptOffer(offer.payload.sdp)
         remoteDescriptionSet = true
         flushRemoteCandidates(conn)
@@ -263,6 +271,21 @@ internal class DefaultPeerSession(
             PeerState.Open -> setState(PeerState.Disconnected)
             PeerState.Connecting -> setState(PeerState.Failed(PeerFailure.ConnectionFailed))
             else -> Unit
+        }
+    }
+
+    /**
+     * TURN の認証情報が古ければ取り直す。[iceRefreshTimeoutMillis] を超えたら待たずに進む。
+     * 失敗しても接続は止めない（factory は手元の設定か公開 STUN で PeerConnection を作る）。
+     * ICE restart はしない。再接続は session ごと作り直すので、そのたびにここを通る。
+     */
+    private suspend fun refreshIceServers() {
+        try {
+            withTimeoutOrNull(iceRefreshTimeoutMillis) { iceRefresher.refreshIfStale() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 認証情報を含みうるので、中身は扱わない
         }
     }
 

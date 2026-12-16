@@ -13,6 +13,12 @@ const val CONNECT_TIMEOUT_MILLIS = 60_000L
 const val ICE_DISCONNECTED_GRACE_MILLIS = 5_000L
 
 /**
+ * PeerConnection を作る前に、ICE サーバー（TURN の認証情報）の取り直しを待つ上限（#77）。
+ * 超えたら手元の設定（期限内のキャッシュか、公開 STUN）で先に進む。相手の offer を長く待たせないため。
+ */
+const val ICE_REFRESH_TIMEOUT_MILLIS = 2_000L
+
+/**
  * 相手 1 人との P2P 接続 1 回分。使い捨てで、[PeerState.Disconnected] か [PeerState.Failed] になったら終わり。
  * つなぎ直すときは [PeerConnector.connect] で新しい [PeerSession] を作る。
  */

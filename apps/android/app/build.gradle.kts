@@ -19,9 +19,20 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // TURN の中継だけで接続する（#77 の確認用）。release では常に false
+        buildConfigField("boolean", "FORCE_TURN_RELAY", "false")
     }
 
     buildTypes {
+        debug {
+            // `./gradlew installDebug -PforceTurnRelay=true` で中継を強制する
+            buildConfigField(
+                "boolean",
+                "FORCE_TURN_RELAY",
+                (providers.gradleProperty("forceTurnRelay").orNull == "true").toString(),
+            )
+        }
         release {
             optimization {
                 enable = true
@@ -34,6 +45,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

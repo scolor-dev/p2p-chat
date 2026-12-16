@@ -3,6 +3,7 @@ package com.p2pchat.app.di
 import android.content.Context
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.preferencesDataStoreFile
+import com.p2pchat.app.BuildConfig
 import com.p2pchat.app.data.contact.ContactRepository
 import com.p2pchat.app.data.contact.OfflineContactRepository
 import com.p2pchat.app.data.crypto.AesGcmMessageCipher
@@ -27,6 +28,8 @@ import com.p2pchat.app.data.device.DataStoreDeviceIdentityStore
 import com.p2pchat.app.data.device.DefaultDeviceRepository
 import com.p2pchat.app.data.device.DeviceIdentityStore
 import com.p2pchat.app.data.device.DeviceRepository
+import com.p2pchat.app.data.ice.DefaultIceServerProvider
+import com.p2pchat.app.data.ice.IceServerProvider
 import com.p2pchat.app.data.network.ApiClient
 import com.p2pchat.app.data.network.OkHttpApiClient
 import com.p2pchat.app.data.network.OkHttpWebSocketClient
@@ -35,6 +38,7 @@ import com.p2pchat.app.data.peer.ConnectionRequestManager
 import com.p2pchat.app.data.peer.DefaultConnectionRequestManager
 import com.p2pchat.app.data.peer.DefaultPeerConnector
 import com.p2pchat.app.data.peer.DefaultPeerReconnector
+import com.p2pchat.app.data.peer.IceServerRefresher
 import com.p2pchat.app.data.peer.PeerConnector
 import com.p2pchat.app.data.peer.PeerReconnector
 import com.p2pchat.app.data.peer.WebRtcPeerConnectionFactory
@@ -143,13 +147,31 @@ class AppContainer(context: Context) {
 
     /** 相手との P2P 接続（WebRTC の DataChannel）。#26 / #27 / #29 が使う。[P2PChatApp] が起動時に start() する。 */
     val peerConnector: PeerConnector by lazy {
+        val ice = iceServerProvider
         DefaultPeerConnector(
             signaling = signalingClient,
             contactRepository = contactRepository,
-            factory = WebRtcPeerConnectionFactory(context),
+            factory = WebRtcPeerConnectionFactory(context) { ice.current },
             scope = appScope,
             unknownOfferHandler = connectionRequestManager,
+            iceRefresher = IceServerRefresher(ice::refreshIfStale),
         )
+    }
+
+    /**
+     * WebRTC の ICE サーバー（STUN / TURN の一時認証情報）。#77。
+     * 作った時点で start() し、シグナリングが ready になるたびに先読みする（[peerConnector] と一緒に作られる）。
+     * 中継の強制は、debug ビルドで `-PforceTurnRelay=true` を付けたときだけ。
+     */
+    val iceServerProvider: IceServerProvider by lazy {
+        DefaultIceServerProvider(
+            apiClient = apiClient,
+            deviceRepository = deviceRepository,
+            serverSettingsRepository = serverSettingsRepository,
+            signaling = signalingClient,
+            scope = appScope,
+            forceRelay = BuildConfig.FORCE_TURN_RELAY,
+        ).also { it.start() }
     }
 
     /** 連絡先にいない相手からの接続の申請（確認ダイアログ）。#27。[peerConnector] に差し込む。 */

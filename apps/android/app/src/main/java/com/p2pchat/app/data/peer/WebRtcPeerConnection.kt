@@ -1,6 +1,7 @@
 package com.p2pchat.app.data.peer
 
 import android.content.Context
+import com.p2pchat.app.data.ice.IceConfig
 import com.p2pchat.app.data.signaling.CandidatePayload
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.webrtc.DataChannel
@@ -20,11 +21,12 @@ import kotlin.coroutines.resumeWithException
  * libwebrtc（stream-webrtc-android）で [RtcPeerConnection] を作る。端末の中でしか動かせないので、ユニットテストの対象外。
  * 状態遷移や offer / answer の取り回しは [DefaultPeerSession] にあり、ここは libwebrtc の呼び出しを包むだけ。
  *
- * TURN は使わない（MVP）。STUN は [stunUrls]（既定は Google の公開 STUN）。
+ * ICE サーバーは、作るたびに [iceConfig] から読む（#77）。実体は [com.p2pchat.app.data.ice.IceServerProvider.current] で、
+ * TURN の一時認証情報が取れていれば STUN / TURN、取れていなければ公開 STUN だけになる。
  */
 class WebRtcPeerConnectionFactory(
     context: Context,
-    private val stunUrls: List<String> = listOf("stun:stun.l.google.com:19302"),
+    private val iceConfig: () -> IceConfig = { IceConfig.STUN_ONLY },
 ) : RtcPeerConnectionFactory {
     private val appContext = context.applicationContext
 
@@ -37,9 +39,17 @@ class WebRtcPeerConnectionFactory(
     }
 
     override fun create(listener: RtcListener): RtcPeerConnection {
-        val iceServers = stunUrls.map { PeerConnection.IceServer.builder(it).createIceServer() }
+        val ice = iceConfig()
+        val iceServers = ice.servers.map { server ->
+            PeerConnection.IceServer.builder(server.urls).apply {
+                server.username?.let { setUsername(it) }
+                server.credential?.let { setPassword(it) }
+            }.createIceServer()
+        }
         val config = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            // 開発用: TURN の中継だけを使う（同じ Wi-Fi でも直接はつながらない）
+            if (ice.relayOnly) iceTransportsType = PeerConnection.IceTransportsType.RELAY
         }
         return WebRtcPeerConnection(factory, config, listener)
     }

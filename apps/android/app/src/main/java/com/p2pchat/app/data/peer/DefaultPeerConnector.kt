@@ -31,6 +31,9 @@ class DefaultPeerConnector(
     private val unknownOfferHandler: UnknownOfferHandler = UnknownOfferHandler.Ignore,
     private val timeoutMillis: Long = CONNECT_TIMEOUT_MILLIS,
     private val iceDisconnectedGraceMillis: Long = ICE_DISCONNECTED_GRACE_MILLIS,
+    /** 各 session が PeerConnection を作る直前に、TURN の認証情報の期限を確かめる（#77）。 */
+    private val iceRefresher: IceServerRefresher = IceServerRefresher.None,
+    private val iceRefreshTimeoutMillis: Long = ICE_REFRESH_TIMEOUT_MILLIS,
 ) : PeerConnector {
     private val _sessions = MutableStateFlow<Map<String, PeerSession>>(emptyMap())
     private val _accepted = MutableSharedFlow<PeerSession>(extraBufferCapacity = 16)
@@ -78,6 +81,8 @@ class DefaultPeerConnector(
             iceDisconnectedGraceMillis = iceDisconnectedGraceMillis,
             remoteOffer = offer,
             initialRemoteCandidates = candidates,
+            iceRefresher = iceRefresher,
+            iceRefreshTimeoutMillis = iceRefreshTimeoutMillis,
         )
         if (self == null) session.abort(PeerFailure.SignalingUnavailable) else session.start()
         return session

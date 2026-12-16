@@ -96,7 +96,12 @@ class DefaultPeerConnectorTest {
     private fun cand(name: String) = CandidatePayload(name, "0", 0)
     private fun offerFrom(peer: String) = IncomingSignal.Offer(peer, SdpPayload("remote-offer"))
 
-    private class Env(scope: CoroutineScope, self: String, contacts: ContactRepository) {
+    private class Env(
+        scope: CoroutineScope,
+        self: String,
+        contacts: ContactRepository,
+        iceRefresher: IceServerRefresher = IceServerRefresher.None,
+    ) {
         val signaling = FakeSignalingClient(SignalingState.Ready(self))
         val factory = FakeRtcFactory()
         val unknownOffers = mutableListOf<IncomingSignal.Offer>()
@@ -106,11 +111,15 @@ class DefaultPeerConnectorTest {
             factory = factory,
             scope = scope,
             unknownOfferHandler = { unknownOffers += it },
+            iceRefresher = iceRefresher,
         ).also { it.start() }
     }
 
     private fun TestScope.env(self: String, vararg contacts: String) =
         Env(backgroundScope, self, FakeContacts(*contacts)).also { runCurrent() }
+
+    private fun TestScope.envWithRefresher(self: String, refresher: IceServerRefresher, vararg contacts: String) =
+        Env(backgroundScope, self, FakeContacts(*contacts), refresher).also { runCurrent() }
 
     private suspend fun TestScope.receive(env: Env, signal: IncomingSignal) {
         env.signaling.incoming.emit(signal)
@@ -459,5 +468,57 @@ class DefaultPeerConnectorTest {
         receive(env, IncomingSignal.Answer(large, SdpPayload("x")))
         assertTrue(env.factory.created.isEmpty())
         assertTrue(env.connector.sessions.value.isEmpty())
+    }
+
+    // --- ICE サーバーの取り直し（#77） ---
+
+    @Test
+    fun `話しかける側は PeerConnection を作る前に ICE サーバーの期限を確かめる`() = runTest {
+        lateinit var env: Env
+        val createdAtRefresh = mutableListOf<Int>()
+        env = envWithRefresher(small, { createdAtRefresh += env.factory.created.size }, large)
+
+        env.connector.connect(large)
+        runCurrent()
+
+        assertEquals(listOf(0), createdAtRefresh) // 取り直しの時点では、まだ作っていない
+        assertEquals(1, env.factory.created.size)
+    }
+
+    @Test
+    fun `受ける側も answer の PeerConnection を作る前に ICE サーバーの期限を確かめる`() = runTest {
+        lateinit var env: Env
+        val createdAtRefresh = mutableListOf<Int>()
+        env = envWithRefresher(large, { createdAtRefresh += env.factory.created.size }, small)
+
+        receive(env, offerFrom(small))
+
+        assertEquals(listOf(0), createdAtRefresh)
+        assertEquals(1, env.signaling.sent.filterIsInstance<OutgoingSignal.Answer>().size)
+    }
+
+    @Test
+    fun `ICE サーバーの取り直しが上限を超えたら待たずに接続を続ける`() = runTest {
+        val env = envWithRefresher(small, { kotlinx.coroutines.awaitCancellation() }, large)
+
+        env.connector.connect(large)
+        runCurrent()
+        assertTrue(env.factory.created.isEmpty()) // 待っている
+
+        advanceTimeBy(ICE_REFRESH_TIMEOUT_MILLIS + 1)
+        runCurrent()
+        assertEquals(1, env.factory.created.size)
+        assertEquals(OutgoingSignal.Offer(large, SdpPayload("offer-0")), env.signaling.sent.single())
+    }
+
+    @Test
+    fun `ICE サーバーの取り直しが例外で失敗しても接続を続ける`() = runTest {
+        val env = envWithRefresher(small, { error("boom") }, large)
+
+        val session = env.connector.connect(large)
+        runCurrent()
+
+        assertEquals(1, env.factory.created.size)
+        assertEquals(PeerState.Connecting, session.state.value)
     }
 }
