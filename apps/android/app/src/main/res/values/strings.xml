@@ -151,4 +151,13 @@
     <string name="reregister_dialog_message">端末 ID が変わります。相手の連絡先にあるあなたの ID は古くなるので、相手に新しい ID で追加し直してもらう必要があります。連絡先とメッセージの履歴は残ります。</string>
     <string name="reregister_dialog_confirm">再登録する</string>
     <string name="reregister_dialog_cancel">キャンセル</string>
+
+    <!-- オンライン表示（#73） -->
+    <string name="presence_online">オンライン</string>
+    <string name="presence_offline">オフライン</string>
+    <string name="presence_visibility_on">オンラインを表示中</string>
+    <string name="presence_visibility_off">オフライン表示中</string>
+    <string name="presence_refresh">更新</string>
+    <string name="settings_presence_section">オンライン表示</string>
+    <string name="settings_presence_visible">オンライン状態を表示する</string>
 </resources>

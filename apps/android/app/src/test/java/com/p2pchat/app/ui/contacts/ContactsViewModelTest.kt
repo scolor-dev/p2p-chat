@@ -4,6 +4,8 @@ import org.junit.Assert.assertFalse
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.launch
+import com.p2pchat.app.data.presence.FakePresenceRepository
+import com.p2pchat.app.data.settings.FakeAppPreferencesRepository
 import com.p2pchat.app.data.signaling.SignalingState
 import com.p2pchat.app.data.device.DeviceIdentity
 import com.p2pchat.app.MainDispatcherRule
@@ -52,7 +54,10 @@ class ContactsViewModelTest {
 
     @Test
     fun 連絡先がない間は読み込み完了で空の一覧になる() = runTest {
-        val viewModel = ContactsViewModel(FakeContactRepository(), InMemoryMessageRepository(), InMemoryReadStateRepository(), FakeDeviceRepository(), FakeSignalingClient())
+        val viewModel = ContactsViewModel(
+            FakeContactRepository(), InMemoryMessageRepository(), InMemoryReadStateRepository(),
+            FakeDeviceRepository(), FakeSignalingClient(), FakePresenceRepository(), FakeAppPreferencesRepository(),
+        )
 
         val state = viewModel.uiState.first { !it.isLoading }
 
@@ -62,7 +67,10 @@ class ContactsViewModelTest {
     @Test
     fun Repositoryの連絡先が画面の状態に反映される() = runTest {
         val repository = FakeContactRepository()
-        val viewModel = ContactsViewModel(repository, InMemoryMessageRepository(), InMemoryReadStateRepository(), FakeDeviceRepository(), FakeSignalingClient())
+        val viewModel = ContactsViewModel(
+            repository, InMemoryMessageRepository(), InMemoryReadStateRepository(),
+            FakeDeviceRepository(), FakeSignalingClient(), FakePresenceRepository(), FakeAppPreferencesRepository(),
+        )
         val alice = Contact(deviceId = "a1", name = "Alice", publicKey = "", isVerified = false, createdAt = 1000L)
 
         repository.contacts.value = listOf(alice)
@@ -81,7 +89,10 @@ class ContactsViewModelTest {
     @Test
     fun メッセージが無い相手は本文が空で未確認と送信失敗は立たない() = runTest {
         val repository = FakeContactRepository()
-        val viewModel = ContactsViewModel(repository, InMemoryMessageRepository(), InMemoryReadStateRepository(), FakeDeviceRepository(), FakeSignalingClient())
+        val viewModel = ContactsViewModel(
+            repository, InMemoryMessageRepository(), InMemoryReadStateRepository(),
+            FakeDeviceRepository(), FakeSignalingClient(), FakePresenceRepository(), FakeAppPreferencesRepository(),
+        )
         repository.contacts.value = listOf(
             Contact(deviceId = "a1", name = "Alice", publicKey = "", isVerified = false, createdAt = 1000L),
         )
@@ -97,7 +108,10 @@ class ContactsViewModelTest {
     fun 最新メッセージの本文と送信失敗が相手ごとに反映される() = runTest {
         val contacts = FakeContactRepository()
         val messages = InMemoryMessageRepository()
-        val viewModel = ContactsViewModel(contacts, messages, InMemoryReadStateRepository(), FakeDeviceRepository(), FakeSignalingClient())
+        val viewModel = ContactsViewModel(
+            contacts, messages, InMemoryReadStateRepository(),
+            FakeDeviceRepository(), FakeSignalingClient(), FakePresenceRepository(), FakeAppPreferencesRepository(),
+        )
         contacts.contacts.value = listOf(
             Contact("a1", "Alice", "", false, 1L),
             Contact("b2", "Bob", "", false, 2L),
@@ -130,7 +144,10 @@ class ContactsViewModelTest {
     fun 送信失敗が再送で送信中に戻ると一覧のエラーが消える() = runTest {
         val contacts = FakeContactRepository()
         val messages = InMemoryMessageRepository()
-        val viewModel = ContactsViewModel(contacts, messages, InMemoryReadStateRepository(), FakeDeviceRepository(), FakeSignalingClient())
+        val viewModel = ContactsViewModel(
+            contacts, messages, InMemoryReadStateRepository(),
+            FakeDeviceRepository(), FakeSignalingClient(), FakePresenceRepository(), FakeAppPreferencesRepository(),
+        )
         contacts.contacts.value = listOf(Contact("a1", "Alice", "", false, 1L))
         messages.messages.value = listOf(message("1", "a1", MessageDirection.SENT, MessageStatus.FAILED, 1))
         assertEquals(true, viewModel.uiState.first { it.contacts.isNotEmpty() && it.contacts.single().sendError }.contacts.single().sendError)
@@ -143,7 +160,10 @@ class ContactsViewModelTest {
     @Test
     fun 確認状態と公開鍵のフィンガープリントが一覧に渡る() = runTest {
         val repository = FakeContactRepository()
-        val viewModel = ContactsViewModel(repository, InMemoryMessageRepository(), InMemoryReadStateRepository(), FakeDeviceRepository(), FakeSignalingClient())
+        val viewModel = ContactsViewModel(
+            repository, InMemoryMessageRepository(), InMemoryReadStateRepository(),
+            FakeDeviceRepository(), FakeSignalingClient(), FakePresenceRepository(), FakeAppPreferencesRepository(),
+        )
         val der = "abc".toByteArray()
         repository.contacts.value = listOf(
             Contact("a1", "Alice", Base64.getEncoder().encodeToString(der), isVerified = true, createdAt = 1L),
@@ -164,7 +184,10 @@ class ContactsViewModelTest {
         val contacts = FakeContactRepository()
         val messages = InMemoryMessageRepository()
         val reads = InMemoryReadStateRepository()
-        val viewModel = ContactsViewModel(contacts, messages, reads, FakeDeviceRepository(), FakeSignalingClient())
+        val viewModel = ContactsViewModel(
+            contacts, messages, reads,
+            FakeDeviceRepository(), FakeSignalingClient(), FakePresenceRepository(), FakeAppPreferencesRepository(),
+        )
         contacts.contacts.value = listOf(
             Contact("a1", "Alice", "", false, 1L),
             Contact("b2", "Bob", "", false, 2L),
@@ -193,7 +216,10 @@ class ContactsViewModelTest {
     fun 一覧は最新メッセージの新しい順でメッセージのない相手は名前順で後ろになる() = runTest {
         val contacts = FakeContactRepository()
         val messages = InMemoryMessageRepository()
-        val viewModel = ContactsViewModel(contacts, messages, InMemoryReadStateRepository(), FakeDeviceRepository(), FakeSignalingClient())
+        val viewModel = ContactsViewModel(
+            contacts, messages, InMemoryReadStateRepository(),
+            FakeDeviceRepository(), FakeSignalingClient(), FakePresenceRepository(), FakeAppPreferencesRepository(),
+        )
         contacts.contacts.value = listOf(
             Contact("z", "Zed", "", false, 1L),
             Contact("a1", "Alice", "", false, 2L),
@@ -220,6 +246,7 @@ class ContactsViewModelTest {
         val viewModel = ContactsViewModel(
             FakeContactRepository(), InMemoryMessageRepository(), InMemoryReadStateRepository(),
             FakeDeviceRepository(DeviceIdentity("a1b2c3d4e5f60718", "tok")), signaling,
+            FakePresenceRepository(), FakeAppPreferencesRepository(),
         )
         subscribe(viewModel)
 
@@ -246,6 +273,7 @@ class ContactsViewModelTest {
         val viewModel = ContactsViewModel(
             FakeContactRepository(), InMemoryMessageRepository(), InMemoryReadStateRepository(),
             device, FakeSignalingClient(SignalingState.Unauthorized),
+            FakePresenceRepository(), FakeAppPreferencesRepository(),
         )
         subscribe(viewModel)
 
@@ -280,6 +308,7 @@ class ContactsViewModelTest {
         val device = FakeDeviceRepository(DeviceIdentity("a1b2c3d4e5f60718", "tok"))
         val viewModel = ContactsViewModel(
             contacts, messages, InMemoryReadStateRepository(), device, FakeSignalingClient(SignalingState.Unauthorized),
+            FakePresenceRepository(), FakeAppPreferencesRepository(),
         )
         subscribe(viewModel)
         contacts.contacts.value = listOf(Contact("a1", "Alice", "", false, 1L))

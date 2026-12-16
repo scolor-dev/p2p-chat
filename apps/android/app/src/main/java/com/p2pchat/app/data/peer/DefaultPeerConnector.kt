@@ -98,7 +98,7 @@ class DefaultPeerConnector(
                 val to = signal.to
                 if (signal.code == ErrorCodes.PEER_OFFLINE && to != null) route(to, signal)
             }
-            is IncomingSignal.Ready -> Unit
+            is IncomingSignal.Ready, is IncomingSignal.Presence -> Unit
         }
     }
 

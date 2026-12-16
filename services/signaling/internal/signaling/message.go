@@ -10,6 +10,12 @@ const (
 	TypeCandidate = "candidate"
 	TypeReject    = "reject" // 接続の申請を拒否した
 
+	// クライアント → サーバー（公開オンライン状態）
+	TypePresenceQuery = "presence-query"
+
+	// 双方向（C->S: 自分の公開設定更新、S->C: 照会結果）
+	TypePresence = "presence"
+
 	// サーバー → クライアント
 	TypeReady = "ready" // 接続と認証が完了した
 	TypeError = "error"
@@ -31,6 +37,9 @@ type Message struct {
 	Payload  json.RawMessage `json:"payload,omitempty"`
 	Code     string          `json:"code,omitempty"`
 	Message  string          `json:"message,omitempty"`
+	Visible  *bool           `json:"visible,omitempty"`  // presence (C->S): 自分の公開設定
+	IDs      []string        `json:"ids,omitempty"`      // presence-query (C->S): 照会する端末 ID 一覧
+	Statuses map[string]bool `json:"statuses,omitempty"` // presence (S->C): 端末 ID ごとの公開状態
 }
 
 // errorMessage の to には、失敗した取り次ぎの宛先を入れる（クライアントが対応づけるため）。

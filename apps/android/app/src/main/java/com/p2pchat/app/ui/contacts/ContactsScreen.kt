@@ -70,6 +70,7 @@ fun ContactsScreen(
         onQrClick = onQrClick,
         onAddClick = onAddClick,
         onSettingsClick = onSettingsClick,
+        onRefreshPresence = viewModel::refreshPresence,
         onReRegisterClick = viewModel::onReRegisterClick,
         onReRegisterConfirm = viewModel::onReRegisterConfirm,
         onReRegisterDismiss = viewModel::onReRegisterDismiss,
@@ -85,6 +86,7 @@ fun ContactsContent(
     onQrClick: () -> Unit,
     onAddClick: () -> Unit,
     onSettingsClick: () -> Unit,
+    onRefreshPresence: () -> Unit = {},
     onReRegisterClick: () -> Unit = {},
     onReRegisterConfirm: () -> Unit = {},
     onReRegisterDismiss: () -> Unit = {},
@@ -110,6 +112,12 @@ fun ContactsContent(
                     }
                 },
                 actions = {
+                    IconButton(onClick = onRefreshPresence) {
+                        Icon(
+                            painter = painterResource(R.drawable.baseline_refresh_24),
+                            contentDescription = stringResource(R.string.presence_refresh),
+                        )
+                    }
                     IconButton(onClick = onAddClick) {
                         Icon(
                             painter = painterResource(R.drawable.baseline_person_add_24),
@@ -219,6 +227,7 @@ private fun ContactListItem(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 VerificationBadge(isVerified = contact.isVerified)
+                OnlineBadge(isOnline = contact.isOnline)
             }
         },
         supportingContent = {
@@ -293,6 +302,20 @@ private fun VerificationBadge(isVerified: Boolean) {
 }
 
 @Composable
+private fun OnlineBadge(isOnline: Boolean) {
+    if (!isOnline) return
+    AssistChip(
+        onClick = {},
+        label = { Text(stringResource(R.string.presence_online), style = MaterialTheme.typography.labelSmall) },
+        colors = AssistChipDefaults.assistChipColors(
+            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+            labelColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        ),
+        enabled = false,
+    )
+}
+
+@Composable
 private fun ContactDetailDialog(
     contact: ContactListItemUiModel,
     onDismiss: () -> Unit,
@@ -328,7 +351,13 @@ private fun ContactDetailDialog(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                VerificationBadge(isVerified = contact.isVerified)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    VerificationBadge(isVerified = contact.isVerified)
+                    OnlineBadge(isOnline = contact.isOnline)
+                }
 
                 Text(
                     text = stringResource(R.string.contact_details_fingerprint),
