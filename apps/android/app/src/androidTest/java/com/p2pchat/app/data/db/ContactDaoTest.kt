@@ -84,7 +84,7 @@ class ContactDaoTest {
     fun observeAllSortedByNameAndDeviceId() = runBlocking {
         val bob = ContactEntity("dev-202", "Bob", "k2", false, 100L)
         val alice2 = ContactEntity("dev-201b", "Alice", "k1b", false, 100L)
-        val alice1 = ContactEntity("dev-201a", "Alice", "k1a", true, 100L)
+        val alice1 = ContactEnqrtity("dev-201a", "Alice", "k1a", true, 100L)
 
         dao.upsert(bob)
         dao.upsert(alice2)

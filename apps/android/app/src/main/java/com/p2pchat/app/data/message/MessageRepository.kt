@@ -29,4 +29,6 @@ interface MessageRepository {
      * アプリの再起動をまたいだ SENDING（ack を待つ処理はもう無い）の整理に使う。
      */
     suspend fun failSendingBefore(olderThan: Long): Int
+
+    suspend fun deleteMessage(messageId: String)
 }
