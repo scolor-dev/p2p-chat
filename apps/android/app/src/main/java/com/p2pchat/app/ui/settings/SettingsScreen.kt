@@ -64,6 +64,7 @@ fun SettingsScreen(
             // オンにしたときに、通知の権限を求める（拒否されても動き続ける）
             if (enabled) requestNotificationPermission()
         },
+        onOnlineStatusVisibleChange = viewModel::onOnlineStatusVisibleChange,
     )
 }
 
@@ -78,6 +79,7 @@ fun SettingsContent(
     onSave: () -> Unit,
     onTestConnection: () -> Unit,
     onBackgroundCommsChange: (Boolean) -> Unit = {},
+    onOnlineStatusVisibleChange: (Boolean) -> Unit = {},
     onReRegisterClick: () -> Unit = {},
     onReRegisterConfirm: () -> Unit = {},
     onReRegisterDismiss: () -> Unit = {},
@@ -165,6 +167,14 @@ fun SettingsContent(
                 Switch(checked = uiState.backgroundCommsEnabled, onCheckedChange = onBackgroundCommsChange)
             }
             Text(stringResource(R.string.settings_background_comms_hint), style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(R.string.settings_presence_section), style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = stringResource(R.string.settings_presence_visible),
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(checked = uiState.onlineStatusVisible, onCheckedChange = onOnlineStatusVisibleChange)
+            }
             Text(stringResource(R.string.settings_signaling_section), style = MaterialTheme.typography.titleMedium)
             SignalingStatus(uiState.signalingState)
             Text(stringResource(R.string.settings_device_section), style = MaterialTheme.typography.titleMedium)

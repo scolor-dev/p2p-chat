@@ -90,20 +90,27 @@ class FakeSignalingServer {
 
         override fun send(signal: OutgoingSignal): Boolean {
             if (!online) return false
-            val target = endpoints[signal.to]
+            val to = when (signal) {
+                is OutgoingSignal.Offer -> signal.to
+                is OutgoingSignal.Answer -> signal.to
+                is OutgoingSignal.Candidate -> signal.to
+                is OutgoingSignal.Reject -> signal.to
+                is OutgoingSignal.Presence, is OutgoingSignal.PresenceQuery -> return true
+            }
+            val target = endpoints[to]
             if (target == null || !target.online) {
-                incoming.tryEmit(IncomingSignal.ServerError(ErrorCodes.PEER_OFFLINE, "offline", signal.to))
+                incoming.tryEmit(IncomingSignal.ServerError(ErrorCodes.PEER_OFFLINE, "offline", to))
                 return true
             }
             relayed += deviceId to signal
-            target.incoming.tryEmit(
-                when (signal) {
-                    is OutgoingSignal.Offer -> IncomingSignal.Offer(deviceId, signal.payload)
-                    is OutgoingSignal.Answer -> IncomingSignal.Answer(deviceId, signal.payload)
-                    is OutgoingSignal.Candidate -> IncomingSignal.Candidate(deviceId, signal.payload)
-                    is OutgoingSignal.Reject -> IncomingSignal.Reject(deviceId)
-                },
-            )
+            val incomingSignal = when (signal) {
+                is OutgoingSignal.Offer -> IncomingSignal.Offer(deviceId, signal.payload)
+                is OutgoingSignal.Answer -> IncomingSignal.Answer(deviceId, signal.payload)
+                is OutgoingSignal.Candidate -> IncomingSignal.Candidate(deviceId, signal.payload)
+                is OutgoingSignal.Reject -> IncomingSignal.Reject(deviceId)
+                is OutgoingSignal.Presence, is OutgoingSignal.PresenceQuery -> return true
+            }
+            target.incoming.tryEmit(incomingSignal)
             return true
         }
 

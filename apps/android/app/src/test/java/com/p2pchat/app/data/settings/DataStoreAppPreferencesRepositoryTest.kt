@@ -54,4 +54,16 @@ class DataStoreAppPreferencesRepositoryTest {
         withRepository(file) { it.markNotificationPermissionRequested() }
         assertTrue(withRepository(file) { it.notificationPermissionRequested.first() })
     }
+
+    @Test
+    fun オンライン表示設定は既定でオンで保存した値が残る() = runBlocking {
+        val file = File(tempFolder.root, "prefs.preferences_pb")
+
+        assertTrue(withRepository(file) { it.onlineStatusVisible.first() })
+        withRepository(file) { it.setOnlineStatusVisible(false) }
+        assertFalse(withRepository(file) { it.onlineStatusVisible.first() })
+
+        withRepository(file) { it.setOnlineStatusVisible(true) }
+        assertTrue(withRepository(file) { it.onlineStatusVisible.first() })
+    }
 }

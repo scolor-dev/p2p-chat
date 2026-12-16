@@ -206,7 +206,7 @@ internal class DefaultPeerSession(
                 if (signal.code == ErrorCodes.PEER_OFFLINE && state.value == PeerState.Connecting) {
                     setState(PeerState.Failed(PeerFailure.PeerOffline))
                 }
-            is IncomingSignal.Ready -> Unit
+            is IncomingSignal.Ready, is IncomingSignal.Presence -> Unit
         }
     }
 

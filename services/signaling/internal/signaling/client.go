@@ -14,16 +14,18 @@ import (
 )
 
 const (
-	sendBuffer   = 32
-	readLimit    = 64 << 10 // SDP は数 KB 程度なので十分
-	pingInterval = 20 * time.Second
-	writeTimeout = 5 * time.Second
+	sendBuffer          = 32
+	readLimit           = 64 << 10 // SDP は数 KB 程度なので十分
+	pingInterval        = 20 * time.Second
+	writeTimeout        = 5 * time.Second
+	maxPresenceQueryIDs = 200
 )
 
 type client struct {
-	id     string // 認証済みの端末 ID
-	out    chan Message
-	cancel context.CancelFunc
+	id         string // 認証済みの端末 ID
+	out        chan Message
+	cancel     context.CancelFunc
+	showOnline bool // Hub.mu で保護。初期値は false（接続直後は非公開）
 }
 
 // send は送信キューに積む。詰まっているクライアントへのメッセージは捨てる。
@@ -81,6 +83,18 @@ func (c *client) readLoop(ctx context.Context, conn *websocket.Conn, h *Hub) {
 		}
 
 		switch {
+		case m.Type == TypePresence:
+			if m.Visible == nil {
+				c.send(errorMessage(ErrBadMessage, "visible is required", ""))
+				continue
+			}
+			h.setPresence(c, *m.Visible)
+		case m.Type == TypePresenceQuery:
+			if len(m.IDs) > maxPresenceQueryIDs {
+				c.send(errorMessage(ErrBadMessage, "too many ids", ""))
+				continue
+			}
+			h.queryPresence(c, m.IDs)
 		case !isRelayType(m.Type):
 			c.send(errorMessage(ErrBadMessage, "unknown type: "+m.Type, ""))
 		case m.To == "":

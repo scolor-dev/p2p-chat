@@ -376,8 +376,11 @@ stateDiagram-v2
 | クライアント → サーバー | `answer` | `to`, `payload` | 相手に SDP answer を送る |
 | クライアント → サーバー | `candidate` | `to`, `payload` | 相手に ICE candidate を送る |
 | クライアント → サーバー | `reject` | `to` | 接続の申請を拒否する |
+| クライアント → サーバー | `presence` | `visible` | 自分のオンライン表示設定（表示 / 非表示）を更新する |
+| クライアント → サーバー | `presence-query` | `ids` | 指定した端末 ID 一覧の公開オンライン状態を問い合わせる |
 | サーバー → クライアント | `ready` | `deviceId` | 接続と認証が完了した |
 | サーバー → クライアント | `offer` / `answer` / `candidate` / `reject` | `from`, `payload` | 相手から届いたメッセージ |
+| サーバー → クライアント | `presence` | `statuses` | 問い合わせた端末 ID ごとの公開オンライン状態（`true` / `false`） |
 | サーバー → クライアント | `error` | `code`, `message`, `to` | エラー（`bad-message` / `peer-offline`） |
 
 - ベース URL（ローカル開発）: `http://<PC の LAN IP>:8080`、WebSocket は `ws://<PC の LAN IP>:8080/ws`
@@ -423,6 +426,10 @@ stateDiagram-v2
 - サーバーが約 20 秒ごとに ping を送り、応答がなければ切断する（ライブラリが自動で pong を返す）。
 - すべて JSON テキストメッセージ。共通して `type` を持つ。
 - `ready` を受け取るまで、メッセージは送らない。
+- オンライン表示（プレゼンス）:
+  - 接続直後の公開設定は**非表示（`false`）**から始まる。`ready` を受け取ったあとクライアントが `{ "type": "presence", "visible": true }` を送った場合のみ、他の端末からの `presence-query` に対して `true` を返す（再接続直後に非表示設定の端末が一瞬だけオンラインと見えないようにするため）。
+  - 自分の公開設定を `false` にしても内部の WebSocket 接続は維持され、`offer` / `answer` / `candidate` / `reject` の取り次ぎおよび `peer-offline` の判定は、公開設定ではなく実際の WebSocket 接続有無のみで行う。
+  - `{ "type": "presence-query", "ids": ["..."] }` では 1 回に最大 200 件まで照会でき、サーバーは `{ "type": "presence", "statuses": { "<id>": true/false } }` を返す。
 
 #### エラーコード
 

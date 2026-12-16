@@ -38,6 +38,8 @@ import com.p2pchat.app.data.peer.DefaultPeerReconnector
 import com.p2pchat.app.data.peer.PeerConnector
 import com.p2pchat.app.data.peer.PeerReconnector
 import com.p2pchat.app.data.peer.WebRtcPeerConnectionFactory
+import com.p2pchat.app.data.presence.DefaultPresenceRepository
+import com.p2pchat.app.data.presence.PresenceRepository
 import com.p2pchat.app.data.settings.DataStoreServerSettingsRepository
 import com.p2pchat.app.data.settings.ServerSettingsRepository
 import com.p2pchat.app.data.signaling.ConnectivityNetworkMonitor
@@ -195,10 +197,20 @@ class AppContainer(context: Context) {
 
     // --- 背面での通信と通知（#61） ---
 
-    /** アプリの動作の設定（背面でも通信するか、など）。 */
+    /** アプリの動作の設定（背面でも通信するか、オンライン表示するか、など）。 */
     val appPreferencesRepository: AppPreferencesRepository by lazy {
         DataStoreAppPreferencesRepository(
             PreferenceDataStoreFactory.create { context.preferencesDataStoreFile(DataStoreAppPreferencesRepository.FILE_NAME) },
+        )
+    }
+
+    /** 連絡先の公開オンライン状態と、自分の公開設定の同期（#73）。[P2PChatApp] が起動時に start() する。 */
+    val presenceRepository: PresenceRepository by lazy {
+        DefaultPresenceRepository(
+            signaling = signalingClient,
+            preferences = appPreferencesRepository,
+            contactRepository = contactRepository,
+            scope = appScope,
         )
     }
 

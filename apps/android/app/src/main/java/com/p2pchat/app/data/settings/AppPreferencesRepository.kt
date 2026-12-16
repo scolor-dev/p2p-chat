@@ -13,4 +13,9 @@ interface AppPreferencesRepository {
     val notificationPermissionRequested: Flow<Boolean>
 
     suspend fun markNotificationPermissionRequested()
+
+    /** 自分のオンライン状態を相手へ見せるか。既定は true。オフにしても通信自体は維持する。 */
+    val onlineStatusVisible: Flow<Boolean>
+
+    suspend fun setOnlineStatusVisible(visible: Boolean)
 }
