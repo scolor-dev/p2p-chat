@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * [IceServerProvider] の実体。
  *
  * - シグナリングが `ready` になったら先読みする。裏で動くタイマーは持たず、使う直前（[refreshIfStale]）に期限を見る。
+ *   開いている接続は [millisUntilRefresh] のときに ICE 再起動し、その直前に取り直す（[com.p2pchat.app.data.peer.DefaultPeerSession]）。
+ * - 受け取った ICE サーバーの前に、公開 STUN を常に入れる。
  * - 期限は「受け取った時刻 + `ttlSeconds`」。端末の時計のずれに左右されないよう、[clock] は単調に進む時計を使う。
  * - 失敗したら、期限内のキャッシュがあればそれを使い続け、なければ公開 STUN だけにする。
  *   失敗のあと [failureBackoffMillis] の間は取り直さない（接続のたびにサーバーへ問い合わせないため）。
@@ -61,10 +63,16 @@ class DefaultIceServerProvider(
     private var inFlight: Deferred<Unit>? = null // lock の中でだけ読み書きする
 
     override val current: IceConfig
-        get() {
-            val c = cached?.takeIf { clock() < it.expiresAt && (currentKey == null || it.key == currentKey) }
-            return IceConfig(c?.servers ?: IceConfig.DEFAULT_STUN_SERVERS, relayOnly = forceRelay)
-        }
+        get() = IceConfig(usableCache()?.servers ?: IceConfig.DEFAULT_STUN_SERVERS, relayOnly = forceRelay)
+
+    override fun millisUntilRefresh(): Long? {
+        val c = usableCache() ?: return null
+        if (c.servers.none { it.credential != null }) return null // TURN が無い（STUN だけ）なら期限を気にしなくてよい
+        return (c.refreshAt - clock()).coerceAtLeast(0L)
+    }
+
+    /** 期限内で、今の接続先・端末のキャッシュ。 */
+    private fun usableCache(): Cached? = cached?.takeIf { clock() < it.expiresAt && it.key.matchesCurrent() }
 
     override fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -126,7 +134,8 @@ class DefaultIceServerProvider(
                     val ttlMillis = response.ttlSeconds * 1000
                     cached = Cached(
                         key = key,
-                        servers = response.iceServers.ifEmpty { IceConfig.DEFAULT_STUN_SERVERS },
+                        // 公開 STUN は常に入れる（サーバーが TURN だけを返しても、直接つながる経路を探せるように）
+                        servers = IceConfig.DEFAULT_STUN_SERVERS + response.iceServers,
                         refreshAt = startedAt + (ttlMillis * REFRESH_RATIO).toLong(),
                         expiresAt = startedAt + ttlMillis,
                     )

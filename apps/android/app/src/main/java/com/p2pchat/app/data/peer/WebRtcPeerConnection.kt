@@ -38,7 +38,11 @@ class WebRtcPeerConnectionFactory(
         PeerConnectionFactory.builder().createPeerConnectionFactory()
     }
 
-    override fun create(listener: RtcListener): RtcPeerConnection {
+    override fun create(listener: RtcListener): RtcPeerConnection =
+        WebRtcPeerConnection(factory, ::rtcConfiguration, listener)
+
+    /** 呼ぶたびに [iceConfig] を読み直す（ICE 再起動の前に、新しい認証情報を反映するため）。 */
+    private fun rtcConfiguration(): PeerConnection.RTCConfiguration {
         val ice = iceConfig()
         val iceServers = ice.servers.map { server ->
             PeerConnection.IceServer.builder(server.urls).apply {
@@ -46,24 +50,23 @@ class WebRtcPeerConnectionFactory(
                 server.credential?.let { setPassword(it) }
             }.createIceServer()
         }
-        val config = PeerConnection.RTCConfiguration(iceServers).apply {
+        return PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             // 開発用: TURN の中継だけを使う（同じ Wi-Fi でも直接はつながらない）
             if (ice.relayOnly) iceTransportsType = PeerConnection.IceTransportsType.RELAY
         }
-        return WebRtcPeerConnection(factory, config, listener)
     }
 }
 
 internal class WebRtcPeerConnection(
     factory: PeerConnectionFactory,
-    config: PeerConnection.RTCConfiguration,
+    private val configuration: () -> PeerConnection.RTCConfiguration,
     private val listener: RtcListener,
 ) : RtcPeerConnection {
     @Volatile private var channel: DataChannel? = null
 
     private val peerConnection: PeerConnection = factory.createPeerConnection(
-        config,
+        configuration(),
         object : PeerConnection.Observer {
             override fun onIceCandidate(candidate: IceCandidate) {
                 listener.onLocalCandidate(CandidatePayload(candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex))
@@ -145,6 +148,23 @@ internal class WebRtcPeerConnection(
             IceCandidate(candidate.sdpMid, candidate.sdpMLineIndex, candidate.candidate),
         )
         check(ok) { "candidate を追加できませんでした" }
+    }
+
+    override suspend fun createRestartOffer(): String {
+        // 次の offer で ICE の ufrag / pwd を変え、経路を探し直す（DataChannel と DTLS はそのまま）
+        peerConnection.restartIce()
+        val offer = suspendSdp { peerConnection.createOffer(it, MediaConstraints()) }
+        setLocal(offer)
+        return offer.description
+    }
+
+    override suspend fun rollbackLocalOffer() {
+        setLocal(SessionDescription(SessionDescription.Type.ROLLBACK, ""))
+    }
+
+    override fun updateIceServers() {
+        // 反映できなかったときは、今の設定のまま続ける（再起動は古い設定で行われる）
+        peerConnection.setConfiguration(configuration())
     }
 
     override fun send(text: String): Boolean {

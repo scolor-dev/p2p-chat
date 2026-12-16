@@ -101,7 +101,7 @@ class DefaultIceServerProviderTest {
         runCurrent()
 
         assertEquals(listOf(ServerSettings("192.168.1.10") to "tok1"), env.api.calls)
-        assertEquals(IceConfig(listOf(turn)), env.provider.current)
+        assertEquals(IceConfig(stunOnly + turn), env.provider.current)
     }
 
     @Test
@@ -142,7 +142,7 @@ class DefaultIceServerProviderTest {
         env.provider.refreshIfStale()
 
         env.now = 99_999
-        assertEquals(IceConfig(listOf(turn)), env.provider.current)
+        assertEquals(IceConfig(stunOnly + turn), env.provider.current)
         env.now = 100_000
         assertEquals(IceConfig(stunOnly), env.provider.current)
     }
@@ -184,7 +184,7 @@ class DefaultIceServerProviderTest {
         env.succeedWith(listOf(turn))
         env.provider.refreshIfStale()
         assertEquals(2, env.api.calls.size)
-        assertEquals(IceConfig(listOf(turn)), env.provider.current)
+        assertEquals(IceConfig(stunOnly + turn), env.provider.current)
     }
 
     @Test
@@ -198,7 +198,7 @@ class DefaultIceServerProviderTest {
         env.provider.refreshIfStale()
 
         assertEquals(2, env.api.calls.size)
-        assertEquals(IceConfig(listOf(turn)), env.provider.current)
+        assertEquals(IceConfig(stunOnly + turn), env.provider.current)
     }
 
     @Test
@@ -233,7 +233,7 @@ class DefaultIceServerProviderTest {
         assertEquals(IceConfig(stunOnly), env.provider.current)
         env.provider.refreshIfStale()
         assertEquals(ServerSettings("192.168.1.20"), env.api.calls.last().first)
-        assertEquals(IceConfig(listOf(turn)), env.provider.current)
+        assertEquals(IceConfig(stunOnly + turn), env.provider.current)
     }
 
     @Test
@@ -292,7 +292,7 @@ class DefaultIceServerProviderTest {
         env.api.gate!!.complete(Unit)
         runCurrent()
 
-        assertEquals(IceConfig(listOf(turn)), env.provider.current)
+        assertEquals(IceConfig(stunOnly + turn), env.provider.current)
     }
 
     @Test
@@ -302,7 +302,7 @@ class DefaultIceServerProviderTest {
 
         env.succeedWith(listOf(turn))
         env.provider.refreshIfStale()
-        assertEquals(IceConfig(listOf(turn), relayOnly = true), env.provider.current)
+        assertEquals(IceConfig(stunOnly + turn, relayOnly = true), env.provider.current)
     }
 
     @Test
@@ -317,5 +317,54 @@ class DefaultIceServerProviderTest {
         assertTrue(text.contains("turn:turn.example.com:3478"))
         assertFalse(text.contains("1734567890:dev1"))
         assertFalse(text.contains("secretcred"))
+    }
+
+    @Test
+    fun `サーバーが TURN だけを返しても、公開 STUN を先頭に入れる`() = runTest {
+        val env = env()
+        env.succeedWith(listOf(turn))
+
+        env.provider.refreshIfStale()
+
+        assertEquals(stunOnly + turn, env.provider.current.servers)
+    }
+
+    // --- 開いている接続の ICE 再起動の時刻（millisUntilRefresh） ---
+
+    @Test
+    fun `TURN の認証情報が無ければ、取り直す時刻は無い（null）`() = runTest {
+        val env = env()
+        assertEquals(null, env.provider.millisUntilRefresh())
+
+        env.succeedWith(listOf(IceServerEntry(listOf("stun:stun.example.com:3478")))) // STUN だけ
+        env.provider.refreshIfStale()
+        assertEquals(null, env.provider.millisUntilRefresh())
+    }
+
+    @Test
+    fun `取り直す時刻は、期限の 8 割までの残り時間で、過ぎたら 0、期限切れで null`() = runTest {
+        val env = env()
+        env.succeedWith(listOf(turn), ttlSeconds = 100)
+        env.provider.refreshIfStale()
+
+        assertEquals(80_000L, env.provider.millisUntilRefresh())
+        env.now = 30_000
+        assertEquals(50_000L, env.provider.millisUntilRefresh())
+        env.now = 90_000
+        assertEquals(0L, env.provider.millisUntilRefresh())
+        env.now = 100_000
+        assertEquals(null, env.provider.millisUntilRefresh())
+    }
+
+    @Test
+    fun `取り直したら、取り直す時刻も先に延びる`() = runTest {
+        val env = env()
+        env.succeedWith(listOf(turn), ttlSeconds = 100)
+        env.provider.refreshIfStale()
+
+        env.now = 80_000
+        env.provider.refreshIfStale()
+
+        assertEquals(80_000L, env.provider.millisUntilRefresh())
     }
 }

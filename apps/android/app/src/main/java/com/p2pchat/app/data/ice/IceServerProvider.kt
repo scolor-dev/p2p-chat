@@ -23,6 +23,12 @@ interface IceServerProvider {
      * 同時に呼ばれても、通信は 1 回にまとめる。失敗しても例外は投げない（[current] がフォールバックになる）。
      */
     suspend fun refreshIfStale()
+
+    /**
+     * 今の TURN の認証情報を取り直すべきときまでのミリ秒（過ぎていれば 0）。開いている接続は、このときに ICE 再起動する。
+     * TURN の認証情報を持っていない（STUN だけ）なら null。
+     */
+    fun millisUntilRefresh(): Long?
 }
 
 /**

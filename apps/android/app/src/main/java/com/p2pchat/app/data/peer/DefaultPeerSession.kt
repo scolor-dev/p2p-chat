@@ -24,10 +24,19 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * [PeerSession] の実体。offer / answer / candidate の取り回し、offer の衝突解決、candidate の保留、
- * タイムアウト、エラーの扱いをここに持つ。libwebrtc には触らず、[RtcPeerConnection] 越しに動かす。
+ * タイムアウト、ICE 再起動、エラーの扱いをここに持つ。libwebrtc には触らず、[RtcPeerConnection] 越しに動かす。
  *
  * すべての出来事（相手からのシグナル、PeerConnection の通知、タイムアウト、close）は 1 本のキューに入れ、
  * 1 つのコルーチンで順番に処理する。スレッドをまたぐ競合と、順序の入れ替わりを避けるため。
+ *
+ * ## ICE 再起動（#77）
+ * open の間は、PeerConnection と DataChannel を保ったまま、経路だけを探し直す（`iceRestart` つきの offer / answer）。
+ * - **期限前**: TURN の認証情報が古くなる時刻（[IceServerRefresher.millisUntilStale]）に、取り直して再起動する。
+ *   answer が来なければ取り消して、[ICE_RESTART_RETRY_MILLIS] のあとにもう一度試す。
+ * - **不通**: ICE が `failed`、または `disconnected` のまま猶予を過ぎたら再起動する。
+ *   [ICE_RESTART_TIMEOUT_MILLIS] 以内に `connected` に戻らなければ切断とみなす（利用側が session を作り直す）。
+ * - **ぶつかったとき**: 両方が同時に再起動の offer を送ったら、5-6 と同じく deviceId が小さいほうの offer を採用する。
+ *   大きいほうは自分の offer を rollback して answer を返す。
  */
 internal class DefaultPeerSession(
     override val peerDeviceId: String,
@@ -40,9 +49,11 @@ internal class DefaultPeerSession(
     /** null なら話しかける側（offer を送る）。非 null なら受ける側で、この offer に answer を返す。 */
     private val remoteOffer: IncomingSignal.Offer? = null,
     initialRemoteCandidates: List<CandidatePayload> = emptyList(),
-    /** PeerConnection を作る直前に、TURN の認証情報の期限を確かめる（#77）。 */
+    /** PeerConnection を作る直前と ICE 再起動の直前に、TURN の認証情報の期限を確かめる（#77）。 */
     private val iceRefresher: IceServerRefresher = IceServerRefresher.None,
     private val iceRefreshTimeoutMillis: Long = ICE_REFRESH_TIMEOUT_MILLIS,
+    private val iceRestartTimeoutMillis: Long = ICE_RESTART_TIMEOUT_MILLIS,
+    private val iceRestartRetryMillis: Long = ICE_RESTART_RETRY_MILLIS,
 ) : PeerSession {
 
     private sealed interface Event {
@@ -55,6 +66,15 @@ internal class DefaultPeerSession(
         data class Message(val generation: Int, val text: String) : Event
         data object Timeout : Event
         data class IceGraceExpired(val generation: Int) : Event
+
+        /** TURN の認証情報が古くなる時刻になった（期限前の ICE 再起動）。 */
+        data class ScheduledRestart(val token: Int) : Event
+
+        /** 送った再起動の offer に、時間内に answer が来なかった。 */
+        data class RestartAnswerTimeout(val token: Int) : Event
+
+        /** 不通からの再起動で、時間内につながり直さなかった。 */
+        data class RecoveryTimeout(val token: Int) : Event
         data object Close : Event
     }
 
@@ -81,6 +101,20 @@ internal class DefaultPeerSession(
     private var timeoutJob: Job? = null
     private var iceGraceJob: Job? = null
     private var iceDisconnected = false
+
+    // ICE 再起動の状態
+    /** 自分の再起動の offer を送って、answer を待っている。 */
+    private var restartPending = false
+
+    /** 経路が切れて、再起動でつながり直すのを待っている。 */
+    private var recovering = false
+
+    /** 古いタイマーの通知を見分ける番号。タイマーを掛け直すたびに増やす。 */
+    private var restartToken = 0
+    private var scheduledRestartJob: Job? = null
+    private var restartAnswerJob: Job? = null
+    private var recoveryJob: Job? = null
+
     private val loopJob: Job = scope.launch(start = CoroutineStart.LAZY) { run() }
 
     /** 処理を始める。作った直後に 1 回だけ呼ぶ。 */
@@ -134,6 +168,9 @@ internal class DefaultPeerSession(
             setState(PeerState.Disconnected) // 外から止められたときの保険（終わっていれば変わらない）
             timeoutJob?.cancel()
             iceGraceJob?.cancel()
+            scheduledRestartJob?.cancel()
+            restartAnswerJob?.cancel()
+            recoveryJob?.cancel()
             events.close()
             pc?.close()
         }
@@ -148,12 +185,16 @@ internal class DefaultPeerSession(
             is Event.ChannelOpen -> if (event.generation == generation && state.value == PeerState.Connecting) {
                 setState(PeerState.Open)
                 timeoutJob?.cancel()
+                scheduleRestartBeforeExpiry()
             }
             is Event.ChannelClosed -> if (event.generation == generation) disconnected()
             is Event.Message -> if (event.generation == generation) _incoming.tryEmit(event.text)
             is Event.IceGraceExpired ->
-                if (event.generation == generation && iceDisconnected) disconnected()
+                if (event.generation == generation && iceDisconnected) lostPath()
             Event.Timeout -> if (state.value == PeerState.Connecting) setState(PeerState.Failed(PeerFailure.Timeout))
+            is Event.ScheduledRestart -> if (event.token == restartToken) restartBeforeExpiry()
+            is Event.RestartAnswerTimeout -> if (event.token == restartToken && restartPending) restartUnanswered()
+            is Event.RecoveryTimeout -> if (event.token == restartToken && recovering) disconnected()
             Event.Close -> setState(PeerState.Disconnected)
         }
     }
@@ -194,13 +235,17 @@ internal class DefaultPeerSession(
 
     private suspend fun handleSignal(signal: IncomingSignal) {
         when (signal) {
-            is IncomingSignal.Offer -> handleCollidingOffer(signal)
-            is IncomingSignal.Answer -> if (awaitingAnswer && !remoteDescriptionSet) {
-                val conn = pc ?: return
-                conn.acceptAnswer(signal.payload.sdp)
-                remoteDescriptionSet = true
-                awaitingAnswer = false
-                flushRemoteCandidates(conn)
+            is IncomingSignal.Offer ->
+                if (signal.payload.iceRestart) handleRestartOffer(signal) else handleCollidingOffer(signal)
+            is IncomingSignal.Answer -> when {
+                awaitingAnswer && !remoteDescriptionSet -> {
+                    val conn = pc ?: return
+                    conn.acceptAnswer(signal.payload.sdp)
+                    remoteDescriptionSet = true
+                    awaitingAnswer = false
+                    flushRemoteCandidates(conn)
+                }
+                restartPending -> acceptRestartAnswer(signal)
             }
             is IncomingSignal.Candidate -> {
                 val conn = pc
@@ -237,10 +282,10 @@ internal class DefaultPeerSession(
         answer(offer)
     }
 
-    private fun handleRtcState(rtc: RtcConnectionState) {
+    private suspend fun handleRtcState(rtc: RtcConnectionState) {
         when (rtc) {
             RtcConnectionState.Disconnected -> {
-                // 一時的な不通かもしれないので、少し待って戻らなければ切断とみなす（ICE restart はせず、作り直す）
+                // 一時的な不通かもしれないので、少し待って戻らなければ経路が切れたとみなす
                 if (!iceDisconnected) {
                     iceDisconnected = true
                     val gen = generation
@@ -251,8 +296,20 @@ internal class DefaultPeerSession(
                     }
                 }
             }
-            RtcConnectionState.Connected -> clearIceDisconnected()
-            RtcConnectionState.Failed, RtcConnectionState.Closed -> {
+            RtcConnectionState.Connected -> {
+                clearIceDisconnected()
+                if (recovering) {
+                    // 再起動でつながり直した
+                    recovering = false
+                    recoveryJob?.cancel()
+                    if (!restartPending) scheduleRestartBeforeExpiry()
+                }
+            }
+            RtcConnectionState.Failed -> {
+                clearIceDisconnected()
+                lostPath()
+            }
+            RtcConnectionState.Closed -> {
                 clearIceDisconnected()
                 disconnected()
             }
@@ -265,6 +322,28 @@ internal class DefaultPeerSession(
         iceGraceJob?.cancel()
     }
 
+    /**
+     * 経路が切れた（ICE が failed、または disconnected のまま猶予を過ぎた）。
+     * open なら ICE 再起動でつながり直すのを試し、それ以外は今までどおり失敗・切断にする。
+     */
+    private suspend fun lostPath() {
+        if (state.value != PeerState.Open) {
+            disconnected()
+            return
+        }
+        if (recovering) return
+        recovering = true
+        scheduledRestartJob?.cancel()
+        val token = ++restartToken
+        recoveryJob?.cancel()
+        recoveryJob = scope.launch {
+            delay(iceRestartTimeoutMillis)
+            events.trySend(Event.RecoveryTimeout(token))
+        }
+        // すでに再起動の offer を出していれば、その answer を待つ
+        if (!restartPending && !sendRestartOffer()) disconnected()
+    }
+
     /** open だった接続なら切断、そうでなければ失敗。 */
     private fun disconnected() {
         when (state.value) {
@@ -274,10 +353,121 @@ internal class DefaultPeerSession(
         }
     }
 
+    // --- ICE 再起動（#77） ---
+
+    /** TURN の認証情報が古くなる時刻に、ICE 再起動を予約する。TURN を使っていなければ何もしない。 */
+    private fun scheduleRestartBeforeExpiry(afterMillis: Long? = iceRefresher.millisUntilStale()) {
+        scheduledRestartJob?.cancel()
+        if (afterMillis == null || state.value != PeerState.Open) return
+        val token = ++restartToken
+        scheduledRestartJob = scope.launch {
+            delay(afterMillis)
+            events.trySend(Event.ScheduledRestart(token))
+        }
+    }
+
+    /** 期限前の再起動。新しい認証情報を取れたときだけ行う（同じ認証情報で探し直しても意味がないため）。 */
+    private suspend fun restartBeforeExpiry() {
+        if (state.value != PeerState.Open || restartPending || recovering) return
+        refreshIceServers()
+        val remaining = iceRefresher.millisUntilStale() ?: return // 期限が切れて STUN だけになった。再起動しても変わらない
+        if (remaining <= 0L || !sendRestartOffer(refresh = false)) {
+            scheduleRestartBeforeExpiry(iceRestartRetryMillis)
+        }
+    }
+
+    /**
+     * 再起動の offer を作って送る。送れなかったら offer を取り消して false を返す。
+     * answer が [iceRestartTimeoutMillis] 以内に来なければ、[restartUnanswered] で取り消す。
+     */
+    private suspend fun sendRestartOffer(refresh: Boolean = true): Boolean {
+        val conn = pc ?: return false
+        if (refresh) refreshIceServers()
+        return try {
+            conn.updateIceServers()
+            val sdp = conn.createRestartOffer()
+            // 相手の新しい candidate は、answer を受けるまで溜める
+            remoteDescriptionSet = false
+            pendingRemoteCandidates.clear()
+            if (!signaling.send(OutgoingSignal.Offer(peerDeviceId, SdpPayload(sdp, iceRestart = true)))) {
+                conn.rollbackLocalOffer()
+                remoteDescriptionSet = true
+                return false
+            }
+            restartPending = true
+            val token = restartToken
+            restartAnswerJob?.cancel()
+            restartAnswerJob = scope.launch {
+                delay(iceRestartTimeoutMillis)
+                events.trySend(Event.RestartAnswerTimeout(token))
+            }
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 再起動に失敗しても、今の経路が生きていれば接続はそのまま使える
+            remoteDescriptionSet = true
+            false
+        }
+    }
+
+    /** 再起動の answer を受けた。新しい経路の candidate のやりとりが始まる。 */
+    private suspend fun acceptRestartAnswer(answer: IncomingSignal.Answer) {
+        val conn = pc ?: return
+        restartPending = false
+        restartAnswerJob?.cancel()
+        conn.acceptAnswer(answer.payload.sdp)
+        remoteDescriptionSet = true
+        flushRemoteCandidates(conn)
+        if (!recovering) scheduleRestartBeforeExpiry()
+    }
+
+    /** 再起動の offer に answer が来なかった。不通からの再起動なら切断、期限前ならあとで試し直す。 */
+    private suspend fun restartUnanswered() {
+        val conn = pc ?: return
+        restartPending = false
+        runCatchingNonCancel { conn.rollbackLocalOffer() }
+        remoteDescriptionSet = true
+        flushRemoteCandidates(conn)
+        if (recovering) disconnected() else scheduleRestartBeforeExpiry(iceRestartRetryMillis)
+    }
+
+    /**
+     * 相手から再起動の offer が届いた。PeerConnection は作り直さず、今の接続のまま answer を返す。
+     * 自分も再起動の offer を出していたら、deviceId が小さいほうを採用する（5-6 と同じ）。
+     */
+    private suspend fun handleRestartOffer(offer: IncomingSignal.Offer) {
+        val conn = pc ?: return
+        if (state.value != PeerState.Open) return // まだ開いていない接続には、再起動の offer は来ないはず
+        if (restartPending) {
+            if (selfDeviceId < peerDeviceId) return // 自分の offer が採用される。相手が rollback して answer を返す
+            restartPending = false
+            restartAnswerJob?.cancel()
+            runCatchingNonCancel { conn.rollbackLocalOffer() }
+        }
+        refreshIceServers()
+        try {
+            conn.updateIceServers()
+            pendingRemoteCandidates.clear() // 古い経路の candidate
+            localSdpSent = false // 新しい経路の candidate は、answer を送ったあとに送る
+            val sdp = conn.acceptOffer(offer.payload.sdp)
+            remoteDescriptionSet = true
+            signaling.send(OutgoingSignal.Answer(peerDeviceId, SdpPayload(sdp)))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 再起動の offer を受け入れられなくても、今の経路が生きていれば接続はそのまま使える
+            remoteDescriptionSet = true
+        } finally {
+            localSdpSent = true
+            flushLocalCandidates()
+        }
+        if (!recovering) scheduleRestartBeforeExpiry()
+    }
+
     /**
      * TURN の認証情報が古ければ取り直す。[iceRefreshTimeoutMillis] を超えたら待たずに進む。
      * 失敗しても接続は止めない（factory は手元の設定か公開 STUN で PeerConnection を作る）。
-     * ICE restart はしない。再接続は session ごと作り直すので、そのたびにここを通る。
      */
     private suspend fun refreshIceServers() {
         try {
@@ -334,8 +524,12 @@ internal class DefaultPeerSession(
 
     /** 古い offer の candidate など、追加に失敗するものがあっても接続全体は失敗にしない。 */
     private suspend fun addCandidate(conn: RtcPeerConnection, candidate: CandidatePayload) {
+        runCatchingNonCancel { conn.addRemoteCandidate(candidate) }
+    }
+
+    private inline fun runCatchingNonCancel(block: () -> Unit) {
         try {
-            conn.addRemoteCandidate(candidate)
+            block()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

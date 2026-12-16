@@ -19,6 +19,18 @@ interface RtcPeerConnection {
     /** setRemoteDescription のあとで呼ぶ。 */
     suspend fun addRemoteCandidate(candidate: CandidatePayload)
 
+    /**
+     * ICE 再起動（#77）の offer を作り、setLocalDescription する。DataChannel は作らない（今の接続を使い続ける）。
+     * 相手の answer は [acceptAnswer] で受ける。
+     */
+    suspend fun createRestartOffer(): String
+
+    /** 送った offer を取り消す（ICE 再起動の offer がぶつかったときや、answer が来なかったとき）。 */
+    suspend fun rollbackLocalOffer()
+
+    /** factory の今の ICE 設定（TURN の新しい認証情報など）を、この接続に反映する。次の ICE 再起動から使われる。 */
+    fun updateIceServers()
+
     fun send(text: String): Boolean
 
     fun close()

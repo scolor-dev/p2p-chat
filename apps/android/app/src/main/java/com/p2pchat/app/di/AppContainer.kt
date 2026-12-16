@@ -154,13 +154,17 @@ class AppContainer(context: Context) {
             factory = WebRtcPeerConnectionFactory(context) { ice.current },
             scope = appScope,
             unknownOfferHandler = connectionRequestManager,
-            iceRefresher = IceServerRefresher(ice::refreshIfStale),
+            iceRefresher = object : IceServerRefresher {
+                override suspend fun refreshIfStale() = ice.refreshIfStale()
+                override fun millisUntilStale(): Long? = ice.millisUntilRefresh()
+            },
         )
     }
 
     /**
      * WebRTC の ICE サーバー（STUN / TURN の一時認証情報）。#77。
      * 作った時点で start() し、シグナリングが ready になるたびに先読みする（[peerConnector] と一緒に作られる）。
+     * 開いている接続は、認証情報が古くなる前に ICE 再起動して新しいものに切り替える。
      * 中継の強制は、debug ビルドで `-PforceTurnRelay=true` を付けたときだけ。
      */
     val iceServerProvider: IceServerProvider by lazy {

@@ -9,9 +9,15 @@ import kotlinx.serialization.json.Json
  * すべて JSON テキストで、`type` で種類を見分ける。
  */
 
-/** offer / answer の payload。 */
+/**
+ * offer / answer の payload。
+ *
+ * [iceRestart] は、開いている接続の経路だけを探し直す offer（ICE 再起動。#77）のとき true。
+ * 受けた側は新しい接続を作らず、今の接続のまま answer を返す。false のときは項目ごと送らない（既定値は省かれる）ので、
+ * これまでの形式と変わらない。
+ */
 @Serializable
-data class SdpPayload(val sdp: String)
+data class SdpPayload(val sdp: String, val iceRestart: Boolean = false)
 
 /**
  * candidate の payload。
