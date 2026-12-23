@@ -23,6 +23,8 @@ data class ContactListItemUiModel(
     val latestMessage: String,
     val isUnread: Boolean,
     val sendError: Boolean,
+    /** 公開オンライン状態の照会結果を受信済みか。false は未照会または照会中。 */
+    val isPresenceKnown: Boolean = false,
     /** 相手がサーバーに接続中かつ公開設定をオンにしているとき true。 */
     val isOnline: Boolean = false,
 )

@@ -100,6 +100,21 @@ class DefaultPresenceRepositoryTest {
     }
 
     @Test
+    fun 再照会を開始すると前回の状態を消し応答で更新する() = runTest {
+        val repo = startedRepo()
+        contacts.contacts.value = listOf(Contact("a1", "Alice", "", false, 1L))
+        signaling.state.value = SignalingState.Ready("self")
+        signaling.incoming.emit(IncomingSignal.Presence(mapOf("a1" to true)))
+        assertEquals(mapOf("a1" to true), repo.onlineStatuses.value)
+
+        repo.refresh()
+
+        assertTrue(repo.onlineStatuses.value.isEmpty())
+        signaling.incoming.emit(IncomingSignal.Presence(mapOf("a1" to false)))
+        assertEquals(mapOf("a1" to false), repo.onlineStatuses.value)
+    }
+
+    @Test
     fun Readyでないときはrefreshしても送信しない() = runTest {
         val repo = startedRepo()
         contacts.contacts.value = listOf(Contact("a1", "Alice", "", false, 1L))
@@ -149,6 +164,8 @@ class DefaultPresenceRepositoryTest {
         // a1 を削除
         contacts.contacts.value = listOf(Contact("b2", "Bob", "", false, 2L))
 
+        assertTrue(repo.onlineStatuses.value.isEmpty())
+        signaling.incoming.emit(IncomingSignal.Presence(mapOf("b2" to true)))
         assertEquals(mapOf("b2" to true), repo.onlineStatuses.value)
     }
 }

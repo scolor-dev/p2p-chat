@@ -232,7 +232,7 @@ private fun ContactListItem(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 VerificationBadge(isVerified = contact.isVerified)
-                OnlineBadge(isOnline = contact.isOnline)
+                PresenceBadge(isKnown = contact.isPresenceKnown, isOnline = contact.isOnline)
             }
         },
         supportingContent = {
@@ -307,15 +307,24 @@ private fun VerificationBadge(isVerified: Boolean) {
 }
 
 @Composable
-private fun OnlineBadge(isOnline: Boolean) {
-    if (!isOnline) return
-    AssistChip(
-        onClick = {},
-        label = { Text(stringResource(R.string.presence_online), style = MaterialTheme.typography.labelSmall) },
-        colors = AssistChipDefaults.assistChipColors(
+private fun PresenceBadge(isKnown: Boolean, isOnline: Boolean) {
+    if (!isKnown) return
+    val label = stringResource(if (isOnline) R.string.presence_online else R.string.presence_offline)
+    val colors = if (isOnline) {
+        AssistChipDefaults.assistChipColors(
             containerColor = MaterialTheme.colorScheme.tertiaryContainer,
             labelColor = MaterialTheme.colorScheme.onTertiaryContainer,
-        ),
+        )
+    } else {
+        AssistChipDefaults.assistChipColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    AssistChip(
+        onClick = {},
+        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+        colors = colors,
         enabled = false,
     )
 }
@@ -361,7 +370,7 @@ private fun ContactDetailDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     VerificationBadge(isVerified = contact.isVerified)
-                    OnlineBadge(isOnline = contact.isOnline)
+                    PresenceBadge(isKnown = contact.isPresenceKnown, isOnline = contact.isOnline)
                 }
 
                 Text(

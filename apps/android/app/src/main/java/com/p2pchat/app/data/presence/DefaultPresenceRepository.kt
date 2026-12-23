@@ -93,8 +93,7 @@ class DefaultPresenceRepository(
             _onlineStatuses.value = emptyMap()
             return
         }
-        val idSet = ids.toSet()
-        _onlineStatuses.update { current -> current.filterKeys { it in idSet } }
+        _onlineStatuses.value = emptyMap()
         ids.chunked(MAX_QUERY_IDS).forEach { chunk ->
             signaling.send(OutgoingSignal.PresenceQuery(chunk))
         }

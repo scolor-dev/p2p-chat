@@ -83,6 +83,29 @@ class ContactsViewModelTest {
         assertEquals(false, state.isLoading)
     }
 
+    @Test
+    fun オンラインとオフラインの照会済み状態を一覧モデルに反映する() = runTest {
+        val contacts = FakeContactRepository()
+        val presence = FakePresenceRepository(mapOf("a1" to true, "b2" to false))
+        val viewModel = ContactsViewModel(
+            contacts, InMemoryMessageRepository(), InMemoryReadStateRepository(),
+            FakeDeviceRepository(), FakeSignalingClient(), presence, FakeAppPreferencesRepository(),
+        )
+        contacts.contacts.value = listOf(
+            Contact("a1", "Alice", "", false, 1L),
+            Contact("b2", "Bob", "", false, 2L),
+            Contact("c3", "Carol", "", false, 3L),
+        )
+
+        val items = viewModel.uiState.first { it.contacts.size == 3 }.contacts.associateBy { it.deviceId }
+
+        assertEquals(true, items.getValue("a1").isPresenceKnown)
+        assertEquals(true, items.getValue("a1").isOnline)
+        assertEquals(true, items.getValue("b2").isPresenceKnown)
+        assertEquals(false, items.getValue("b2").isOnline)
+        assertEquals(false, items.getValue("c3").isPresenceKnown)
+    }
+
     private fun message(id: String, deviceId: String, direction: MessageDirection, status: MessageStatus, at: Long) =
         Message(id, deviceId, direction, "body-$id", status, at)
 

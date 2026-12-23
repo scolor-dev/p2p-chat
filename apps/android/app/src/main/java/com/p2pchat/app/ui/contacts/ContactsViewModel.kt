@@ -79,6 +79,7 @@ class ContactsViewModel(
                             latest.direction == MessageDirection.SENT &&
                             latest.status == MessageStatus.FAILED,
 
+                        isPresenceKnown = contact.deviceId in onlineStatuses,
                         isOnline = onlineStatuses[contact.deviceId] == true,
                     )
                 },

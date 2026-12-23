@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
  * 実際の通信接続（WebSocket / P2P）の遮断は行わず、表示用の状態管理のみを扱う。
  */
 interface PresenceRepository {
-    /** 端末 ID ごとの公開オンライン状態（未取得・オフラインは false 扱い）。 */
+    /** 端末 ID ごとの公開オンライン状態。照会結果がない端末は map に含まれない。 */
     val onlineStatuses: StateFlow<Map<String, Boolean>>
 
     /** シグナリングと設定の監視を始める。アプリ起動時に 1 回呼ぶ。 */
