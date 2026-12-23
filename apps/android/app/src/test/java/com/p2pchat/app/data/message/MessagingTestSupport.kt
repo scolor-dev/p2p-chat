@@ -38,6 +38,10 @@ class InMemoryMessageRepository : MessageRepository {
             .groupBy { it.deviceId }.values.map { group -> group.maxWith(compareBy({ it.sentAt }, { it.id })) }
     }
 
+    override suspend fun deleteMessage(messageId: String) {
+        messages.value = messages.value.filter { it.id != messageId }
+    }
+
     override suspend fun failSendingBefore(olderThan: Long): Int {
         var count = 0
         messages.value = messages.value.map {

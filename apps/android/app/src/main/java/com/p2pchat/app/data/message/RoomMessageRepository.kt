@@ -32,4 +32,8 @@ class RoomMessageRepository(
 
     override suspend fun failSendingBefore(olderThan: Long): Int =
         messageDao.failSendingBefore(olderThan)
+
+    override suspend fun deleteMessage(messageId: String) {
+        messageDao.deleteMessage(messageId)
+    }
 }

@@ -63,6 +63,9 @@ class ChatViewModelTest {
         override fun observeLatestReceivedMessages(): Flow<List<Message>> =
             messages.map { list -> list.filter { it.direction == MessageDirection.RECEIVED } }
         override suspend fun failSendingBefore(olderThan: Long): Int = 0
+        override suspend fun deleteMessage(messageId: String) {
+            messages.value = messages.value.filter { it.id != messageId }
+        }
     }
 
     private class FakeSender : ChatMessageSender {

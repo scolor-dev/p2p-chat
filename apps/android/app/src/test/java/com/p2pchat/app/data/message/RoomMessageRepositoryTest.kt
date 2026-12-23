@@ -47,6 +47,10 @@ class RoomMessageRepositoryTest {
             targets.forEach { rows.value = rows.value + (it.id to it.copy(status = "FAILED")) }
             return targets.size
         }
+
+        override suspend fun deleteMessage(messageId: String) {
+            rows.value = rows.value.filterKeys { it != messageId }
+        }
     }
 
     private fun message(
