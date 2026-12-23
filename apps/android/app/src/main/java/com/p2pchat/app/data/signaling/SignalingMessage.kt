@@ -58,29 +58,42 @@ sealed interface IncomingSignal {
     @Serializable
     @SerialName("error")
     data class ServerError(val code: String, val message: String = "", val to: String? = null) : IncomingSignal
+
+    /** 問い合わせた端末 ID ごとの公開オンライン状態。 */
+    @Serializable
+    @SerialName("presence")
+    data class Presence(val statuses: Map<String, Boolean> = emptyMap()) : IncomingSignal
 }
 
-/** こちらから送るメッセージ。宛先は [to] の deviceId。 */
+/** こちらから送るメッセージ。 */
 @Serializable
 sealed interface OutgoingSignal {
-    val to: String
-
     @Serializable
     @SerialName("offer")
-    data class Offer(override val to: String, val payload: SdpPayload) : OutgoingSignal
+    data class Offer(val to: String, val payload: SdpPayload) : OutgoingSignal
 
     @Serializable
     @SerialName("answer")
-    data class Answer(override val to: String, val payload: SdpPayload) : OutgoingSignal
+    data class Answer(val to: String, val payload: SdpPayload) : OutgoingSignal
 
     @Serializable
     @SerialName("candidate")
-    data class Candidate(override val to: String, val payload: CandidatePayload) : OutgoingSignal
+    data class Candidate(val to: String, val payload: CandidatePayload) : OutgoingSignal
 
     /** 接続の申請を拒否する。payload はない。 */
     @Serializable
     @SerialName("reject")
-    data class Reject(override val to: String) : OutgoingSignal
+    data class Reject(val to: String) : OutgoingSignal
+
+    /** 自分のオンライン表示設定（表示 / 非表示）をサーバーへ送る。 */
+    @Serializable
+    @SerialName("presence")
+    data class Presence(val visible: Boolean) : OutgoingSignal
+
+    /** 指定した端末 ID 一覧の公開オンライン状態を問い合わせる。 */
+    @Serializable
+    @SerialName("presence-query")
+    data class PresenceQuery(val ids: List<String>) : OutgoingSignal
 }
 
 /** `error` の `code`。 */

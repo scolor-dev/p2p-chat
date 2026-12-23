@@ -167,3 +167,108 @@ func TestUnauthenticatedRejected(t *testing.T) {
 		}
 	}
 }
+
+func boolPtr(v bool) *bool {
+	return &v
+}
+
+func queryPresence(t *testing.T, c *websocket.Conn, ids ...string) map[string]bool {
+	t.Helper()
+	write(t, c, Message{Type: TypePresenceQuery, IDs: ids})
+	got := read(t, c)
+	if got.Type != TypePresence {
+		t.Fatalf("got %+v, want %s", got, TypePresence)
+	}
+	return got.Statuses
+}
+
+func TestPresenceDefaultsHiddenAndToggles(t *testing.T) {
+	srv := newServer(t)
+	a := connect(t, srv, "tokA", "A")
+	b := connect(t, srv, "tokB", "B")
+
+	// 接続直後は非公開のまま
+	statuses := queryPresence(t, a, "B", "C")
+	if statuses["B"] || statuses["C"] {
+		t.Fatalf("got %+v, want B=false C=false", statuses)
+	}
+
+	// B が公開に切り替える（同一接続上の照会で処理完了を保証）
+	write(t, b, Message{Type: TypePresence, Visible: boolPtr(true)})
+	if self := queryPresence(t, b, "B"); !self["B"] {
+		t.Fatalf("b self status = %+v, want true", self)
+	}
+	statuses = queryPresence(t, a, "B", "C")
+	if !statuses["B"] || statuses["C"] {
+		t.Fatalf("got %+v, want B=true C=false", statuses)
+	}
+
+	// B が非公開に戻す
+	write(t, b, Message{Type: TypePresence, Visible: boolPtr(false)})
+	if self := queryPresence(t, b, "B"); self["B"] {
+		t.Fatalf("b self status = %+v, want false", self)
+	}
+	statuses = queryPresence(t, a, "B")
+	if statuses["B"] {
+		t.Fatalf("got %+v, want B=false", statuses)
+	}
+}
+
+func TestPresenceHiddenStillAllowsRelay(t *testing.T) {
+	srv := newServer(t)
+	a := connect(t, srv, "tokA", "A")
+	b := connect(t, srv, "tokB", "B")
+
+	write(t, b, Message{Type: TypePresence, Visible: boolPtr(false)})
+	if self := queryPresence(t, b, "B"); self["B"] {
+		t.Fatalf("b self status = %+v, want false", self)
+	}
+	if statuses := queryPresence(t, a, "B"); statuses["B"] {
+		t.Fatalf("got %+v, want B=false", statuses)
+	}
+
+	// 非公開でも内部接続が生きているため取り次ぎは成功する
+	payload := json.RawMessage(`{"sdp":"v=0..."}`)
+	write(t, a, Message{Type: TypeOffer, To: "B", Payload: payload})
+	got := read(t, b)
+	if got.Type != TypeOffer || got.From != "A" {
+		t.Fatalf("b got %+v, want offer from A", got)
+	}
+}
+
+func TestPresenceReconnectResetsToHidden(t *testing.T) {
+	srv := newServer(t)
+	a := connect(t, srv, "tokA", "A")
+	oldB := connect(t, srv, "tokB", "B")
+
+	write(t, oldB, Message{Type: TypePresence, Visible: boolPtr(true)})
+	if self := queryPresence(t, oldB, "B"); !self["B"] {
+		t.Fatalf("oldB self status = %+v, want true", self)
+	}
+
+	// 再接続後は公開設定を送るまで非公開に戻る
+	_ = connect(t, srv, "tokB", "B")
+	statuses := queryPresence(t, a, "B")
+	if statuses["B"] {
+		t.Fatalf("after reconnect got %+v, want B=false", statuses)
+	}
+}
+
+func TestPresenceBadMessages(t *testing.T) {
+	srv := newServer(t)
+	a := connect(t, srv, "tokA", "A")
+
+	write(t, a, Message{Type: TypePresence})
+	if got := read(t, a); got.Type != TypeError || got.Code != ErrBadMessage {
+		t.Fatalf("missing visible: got %+v, want bad-message", got)
+	}
+
+	tooMany := make([]string, maxPresenceQueryIDs+1)
+	for i := range tooMany {
+		tooMany[i] = "id"
+	}
+	write(t, a, Message{Type: TypePresenceQuery, IDs: tooMany})
+	if got := read(t, a); got.Type != TypeError || got.Code != ErrBadMessage {
+		t.Fatalf("too many ids: got %+v, want bad-message", got)
+	}
+}

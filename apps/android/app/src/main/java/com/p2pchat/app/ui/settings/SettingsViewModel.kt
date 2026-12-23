@@ -78,6 +78,14 @@ class SettingsViewModel(
         }
     }
 
+    init {
+        viewModelScope.launch {
+            appPreferences.onlineStatusVisible.collect { visible ->
+                _uiState.update { it.copy(onlineStatusVisible = visible) }
+            }
+        }
+    }
+
     fun onReRegisterClick() {
         _uiState.update { it.copy(showReRegisterDialog = true) }
     }
@@ -109,6 +117,10 @@ class SettingsViewModel(
 
     fun onBackgroundCommsChange(enabled: Boolean) {
         viewModelScope.launch { appPreferences.setBackgroundCommsEnabled(enabled) }
+    }
+
+    fun onOnlineStatusVisibleChange(visible: Boolean) {
+        viewModelScope.launch { appPreferences.setOnlineStatusVisible(visible) }
     }
 
     fun onHostChange(host: String) {

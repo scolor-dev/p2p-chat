@@ -98,4 +98,20 @@ class SignalingCodecTest {
         val json = parse(SignalingCodec.encode(OutgoingSignal.Candidate("peer", CandidatePayload("c", "0", 0))))
         assertEquals("0", json.getValue("payload").jsonObject["sdpMLineIndex"].toString())
     }
+
+    @Test
+    fun プレゼンスの設定と照会を送受信できる() {
+        assertEquals(
+            parse("""{"type":"presence","visible":true}"""),
+            parse(SignalingCodec.encode(OutgoingSignal.Presence(visible = true))),
+        )
+        assertEquals(
+            parse("""{"type":"presence-query","ids":["a1","b2"]}"""),
+            parse(SignalingCodec.encode(OutgoingSignal.PresenceQuery(listOf("a1", "b2")))),
+        )
+        assertEquals(
+            IncomingSignal.Presence(mapOf("a1" to true, "b2" to false)),
+            SignalingCodec.decode("""{"type":"presence","statuses":{"a1":true,"b2":false}}"""),
+        )
+    }
 }

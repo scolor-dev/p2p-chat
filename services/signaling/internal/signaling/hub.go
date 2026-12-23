@@ -4,7 +4,7 @@ import "sync"
 
 // Hub は接続中の端末を端末 ID で管理し、端末間でメッセージを取り次ぐ。
 type Hub struct {
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	clients map[string]*client // deviceID -> client
 }
 
@@ -30,6 +30,31 @@ func (h *Hub) unregister(c *client) {
 	}
 }
 
+// setPresence は c の公開オンライン表示設定を更新する（接続直後は false）。
+// 取り次ぎ（relay）可否の判定には影響しない。
+func (h *Hub) setPresence(c *client, visible bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.clients[c.id] == c {
+		c.showOnline = visible
+	}
+}
+
+// queryPresence は ids で指定された端末の公開オンライン状態（接続中かつ公開設定が true）を c へ返す。
+func (h *Hub) queryPresence(c *client, ids []string) {
+	statuses := make(map[string]bool, len(ids))
+	h.mu.RLock()
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		target, ok := h.clients[id]
+		statuses[id] = ok && target.showOnline
+	}
+	h.mu.RUnlock()
+	c.send(Message{Type: TypePresence, Statuses: statuses})
+}
+
 // relay は offer / answer / candidate を宛先の端末へ転送する。
 // 宛先がオンラインでなければ送信元に peer-offline を返す（クライアントはメールボックスに切り替える）。
 func (h *Hub) relay(from *client, m Message) {
@@ -37,9 +62,9 @@ func (h *Hub) relay(from *client, m Message) {
 		from.send(errorMessage(ErrBadMessage, "cannot send to self", m.To))
 		return
 	}
-	h.mu.Lock()
+	h.mu.RLock()
 	to, ok := h.clients[m.To]
-	h.mu.Unlock()
+	h.mu.RUnlock()
 	if !ok {
 		from.send(errorMessage(ErrPeerOffline, "peer is offline: "+m.To, m.To))
 		return

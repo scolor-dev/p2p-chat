@@ -15,6 +15,8 @@ import com.p2pchat.app.data.message.MessageStatus
 import com.p2pchat.app.data.message.ReadStateRepository
 import com.p2pchat.app.data.message.unreadDeviceIds
 import com.p2pchat.app.data.device.DeviceRepository
+import com.p2pchat.app.data.presence.PresenceRepository
+import com.p2pchat.app.data.settings.AppPreferencesRepository
 import com.p2pchat.app.data.signaling.SignalingClient
 import com.p2pchat.app.data.signaling.SignalingState
 import kotlinx.coroutines.flow.Flow
@@ -35,6 +37,8 @@ class ContactsViewModel(
     readStateRepository: ReadStateRepository,
     private val deviceRepository: DeviceRepository,
     signalingClient: SignalingClient,
+    private val presenceRepository: PresenceRepository,
+    private val appPreferences: AppPreferencesRepository,
 ) : ViewModel() {
 
     private val showReRegisterDialog = MutableStateFlow(false)
@@ -50,7 +54,8 @@ class ContactsViewModel(
                 readStateRepository.observeReadPositions(),
                 ::unreadDeviceIds,
             ),
-        ) { contacts, latestMessages, unread ->
+            presenceRepository.onlineStatuses,
+        ) { contacts, latestMessages, unread, onlineStatuses ->
             val latestByDevice = latestMessages.associateBy { it.deviceId }
             ContactsUiState(
                 // 最新メッセージの新しい順。メッセージのない相手は、名前順で後ろに置く。
@@ -73,6 +78,9 @@ class ContactsViewModel(
                         sendError = latest != null &&
                             latest.direction == MessageDirection.SENT &&
                             latest.status == MessageStatus.FAILED,
+
+                        isPresenceKnown = contact.deviceId in onlineStatuses,
+                        isOnline = onlineStatuses[contact.deviceId] == true,
                     )
                 },
                 isLoading = false,
@@ -80,17 +88,33 @@ class ContactsViewModel(
         }
 
     val uiState: StateFlow<ContactsUiState> =
-        combine(listState, signalingClient.state, showReRegisterDialog) { list, signaling, dialog ->
+        combine(
+            listState,
+            signalingClient.state,
+            showReRegisterDialog,
+            appPreferences.onlineStatusVisible,
+        ) { list, signaling, dialog, onlineVisible ->
             list.copy(
                 // 認証エラーのときだけバナーを出す（接続中・待機中などでは出さない）
                 isUnauthorized = signaling is SignalingState.Unauthorized,
                 showReRegisterDialog = dialog,
+                isOnlineStatusVisible = onlineVisible,
             )
         }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
             initialValue = ContactsUiState(),
         )
+
+    /** 自分のオンライン表示設定を切り替える。通信自体は止めない。 */
+    fun onOnlineStatusVisibleChange(visible: Boolean) {
+        viewModelScope.launch { appPreferences.setOnlineStatusVisible(visible) }
+    }
+
+    /** 連絡先のオンライン状態をサーバーへ再問い合わせする。 */
+    fun refreshPresence() {
+        viewModelScope.launch { presenceRepository.refresh() }
+    }
 
     /** バナーの「再登録」。すぐには消さず、確認ダイアログを出す。 */
     fun onReRegisterClick() {
@@ -134,6 +158,8 @@ class ContactsViewModel(
                     readStateRepository = app.container.readStateRepository,
                     deviceRepository = app.container.deviceRepository,
                     signalingClient = app.container.signalingClient,
+                    presenceRepository = app.container.presenceRepository,
+                    appPreferences = app.container.appPreferencesRepository,
                 )
             }
         }

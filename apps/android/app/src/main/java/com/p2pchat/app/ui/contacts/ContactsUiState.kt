@@ -9,6 +9,8 @@ data class ContactsUiState(
     val isUnauthorized: Boolean = false,
     /** 「再登録」の確認ダイアログを出している。 */
     val showReRegisterDialog: Boolean = false,
+    /** 自分のオンライン状態を相手へ見せるか。 */
+    val isOnlineStatusVisible: Boolean = true,
 )
 
 /** 連絡先一覧の1行を表示するための情報。 */
@@ -21,4 +23,8 @@ data class ContactListItemUiModel(
     val latestMessage: String,
     val isUnread: Boolean,
     val sendError: Boolean,
+    /** 公開オンライン状態の照会結果を受信済みか。false は未照会または照会中。 */
+    val isPresenceKnown: Boolean = false,
+    /** 相手がサーバーに接続中かつ公開設定をオンにしているとき true。 */
+    val isOnline: Boolean = false,
 )

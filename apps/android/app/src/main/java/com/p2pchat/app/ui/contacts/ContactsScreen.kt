@@ -44,6 +44,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.p2pchat.app.R
@@ -64,12 +66,16 @@ fun ContactsScreen(
     viewModel: ContactsViewModel = viewModel(factory = ContactsViewModel.Factory),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshPresence()
+    }
     ContactsContent(
         uiState = uiState,
         onContactClick = onContactClick,
         onQrClick = onQrClick,
         onAddClick = onAddClick,
         onSettingsClick = onSettingsClick,
+        onRefreshPresence = viewModel::refreshPresence,
         onReRegisterClick = viewModel::onReRegisterClick,
         onReRegisterConfirm = viewModel::onReRegisterConfirm,
         onReRegisterDismiss = viewModel::onReRegisterDismiss,
@@ -85,6 +91,7 @@ fun ContactsContent(
     onQrClick: () -> Unit,
     onAddClick: () -> Unit,
     onSettingsClick: () -> Unit,
+    onRefreshPresence: () -> Unit = {},
     onReRegisterClick: () -> Unit = {},
     onReRegisterConfirm: () -> Unit = {},
     onReRegisterDismiss: () -> Unit = {},
@@ -110,6 +117,12 @@ fun ContactsContent(
                     }
                 },
                 actions = {
+                    IconButton(onClick = onRefreshPresence) {
+                        Icon(
+                            painter = painterResource(R.drawable.baseline_refresh_24),
+                            contentDescription = stringResource(R.string.presence_refresh),
+                        )
+                    }
                     IconButton(onClick = onAddClick) {
                         Icon(
                             painter = painterResource(R.drawable.baseline_person_add_24),
@@ -219,6 +232,7 @@ private fun ContactListItem(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 VerificationBadge(isVerified = contact.isVerified)
+                PresenceBadge(isKnown = contact.isPresenceKnown, isOnline = contact.isOnline)
             }
         },
         supportingContent = {
@@ -293,6 +307,29 @@ private fun VerificationBadge(isVerified: Boolean) {
 }
 
 @Composable
+private fun PresenceBadge(isKnown: Boolean, isOnline: Boolean) {
+    if (!isKnown) return
+    val label = stringResource(if (isOnline) R.string.presence_online else R.string.presence_offline)
+    val colors = if (isOnline) {
+        AssistChipDefaults.assistChipColors(
+            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+            labelColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        )
+    } else {
+        AssistChipDefaults.assistChipColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    AssistChip(
+        onClick = {},
+        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+        colors = colors,
+        enabled = false,
+    )
+}
+
+@Composable
 private fun ContactDetailDialog(
     contact: ContactListItemUiModel,
     onDismiss: () -> Unit,
@@ -328,7 +365,13 @@ private fun ContactDetailDialog(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                VerificationBadge(isVerified = contact.isVerified)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    VerificationBadge(isVerified = contact.isVerified)
+                    PresenceBadge(isKnown = contact.isPresenceKnown, isOnline = contact.isOnline)
+                }
 
                 Text(
                     text = stringResource(R.string.contact_details_fingerprint),

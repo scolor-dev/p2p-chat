@@ -33,10 +33,19 @@ class DataStoreAppPreferencesRepository(
         dataStore.edit { it[NOTIFICATION_PERMISSION_REQUESTED] = true }
     }
 
+    override val onlineStatusVisible: Flow<Boolean> =
+        data.map { it[ONLINE_STATUS_VISIBLE] ?: DEFAULT_ONLINE_STATUS_VISIBLE }.distinctUntilChanged()
+
+    override suspend fun setOnlineStatusVisible(visible: Boolean) {
+        dataStore.edit { it[ONLINE_STATUS_VISIBLE] = visible }
+    }
+
     companion object {
         const val FILE_NAME = "app_preferences"
         const val DEFAULT_BACKGROUND_COMMS = true
+        const val DEFAULT_ONLINE_STATUS_VISIBLE = true
         private val BACKGROUND_COMMS = booleanPreferencesKey("background_comms_enabled")
         private val NOTIFICATION_PERMISSION_REQUESTED = booleanPreferencesKey("notification_permission_requested")
+        private val ONLINE_STATUS_VISIBLE = booleanPreferencesKey("online_status_visible")
     }
 }
