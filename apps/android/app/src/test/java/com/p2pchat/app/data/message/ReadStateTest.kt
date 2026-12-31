@@ -13,9 +13,28 @@ import org.junit.Test
 class ReadStateTest {
     private class FakeReadStateDao : ReadStateDao {
         val rows = MutableStateFlow<Map<String, Long>>(emptyMap())
-        override fun observeAll(): Flow<List<ReadStateEntity>> = rows.map { m -> m.map { ReadStateEntity(it.key, it.value) } }
-        override suspend fun getReadUpTo(deviceId: String): Long? = rows.value[deviceId]
-        override suspend fun upsert(state: ReadStateEntity) { rows.value = rows.value + (state.deviceId to state.readUpTo) }
+
+        override fun observeAll(): Flow<List<ReadStateEntity>> =
+            rows.map { m ->
+                m.map { ReadStateEntity(it.key, it.value) }
+            }
+
+        override suspend fun getReadUpTo(deviceId: String): Long? =
+            rows.value[deviceId]
+
+        override suspend fun upsert(state: ReadStateEntity) {
+            rows.value = rows.value + (state.deviceId to state.readUpTo)
+        }
+
+        override suspend fun getAll(): List<ReadStateEntity> {
+            return rows.value.map { (deviceId, readUpTo) ->
+                ReadStateEntity(deviceId, readUpTo)
+            }
+        }
+
+        override suspend fun deleteAll() {
+            rows.value = emptyMap()
+        }
     }
 
     private fun msg(id: String, deviceId: String, direction: MessageDirection, at: Long) =

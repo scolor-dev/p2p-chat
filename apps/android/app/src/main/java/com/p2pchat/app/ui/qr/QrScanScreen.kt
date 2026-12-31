@@ -194,55 +194,6 @@ private fun PermissionGuide(onRequest: () -> Unit, onOpenSettings: () -> Unit) {
     }
 }
 
-/** CameraX のプレビューと、フレームごとの QR の読み取り。画面が閉じたらカメラも止める。 */
-@Composable
-private fun CameraPreview(onQrScanned: (String) -> Unit) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val executor = remember { Executors.newSingleThreadExecutor() }
-    val decoder = remember { ZxingQrImageDecoder() }
-    val latestCallback by androidx.compose.runtime.rememberUpdatedState(onQrScanned)
-    val previewView = remember { PreviewView(context) }
-
-    DisposableEffect(lifecycleOwner) {
-        val providerFuture = ProcessCameraProvider.getInstance(context)
-        var provider: ProcessCameraProvider? = null
-        providerFuture.addListener({
-            val cameraProvider = providerFuture.get()
-            provider = cameraProvider
-            val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
-            val analysis = ImageAnalysis.Builder()
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .build()
-                .also {
-                    it.setAnalyzer(executor) { image ->
-                        try {
-                            val plane = image.planes[0]
-                            val buffer = plane.buffer
-                            val bytes = ByteArray(buffer.remaining()).also { b -> buffer.get(b) }
-                            decoder.decode(bytes, plane.rowStride, image.width, image.height)
-                                ?.let { text -> ContextCompat.getMainExecutor(context).execute { latestCallback(text) } }
-                        } finally {
-                            image.close()
-                        }
-                    }
-                }
-            try {
-                cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
-            } catch (e: Exception) {
-                // カメラを使えない端末・他のアプリが使用中。プレビューが黒いままになる
-            }
-        }, ContextCompat.getMainExecutor(context))
-        onDispose {
-            provider?.unbindAll()
-            executor.shutdown()
-        }
-    }
-
-    AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
-}
-
 private fun Context.hasCameraPermission(): Boolean =
     ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 

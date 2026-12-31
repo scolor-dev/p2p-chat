@@ -10,6 +10,8 @@ import com.p2pchat.app.data.network.ApiClient
 import com.p2pchat.app.data.network.ApiException
 import com.p2pchat.app.data.network.RegisteredDevice
 import com.p2pchat.app.data.network.RemoteDevice
+import com.p2pchat.app.data.network.MigrationSessionInfo
+import com.p2pchat.app.data.network.ClaimedMigration
 import com.p2pchat.app.data.settings.ServerSettings
 import com.p2pchat.app.data.settings.ServerSettingsRepository
 import kotlinx.coroutines.flow.Flow
@@ -43,6 +45,20 @@ class QrScanViewModelTest {
         override suspend fun getDevice(server: ServerSettings, deviceId: String): Result<RemoteDevice> {
             getDeviceCalls += deviceId
             return result
+        }
+        override suspend fun createMigrationSession(
+            server: ServerSettings,
+            token: String
+        ): Result<MigrationSessionInfo> {
+            error("QR読み取りテストでは移行セッションを作成しない")
+        }
+
+        override suspend fun claimMigrationSession(
+            server: ServerSettings,
+            sessionId: String,
+            secret: String
+        ): Result<ClaimedMigration> {
+            error("QR読み取りテストでは移行セッションを取得しない")
         }
     }
 

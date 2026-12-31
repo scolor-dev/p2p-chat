@@ -6,6 +6,8 @@ import com.p2pchat.app.data.network.ApiClient
 import com.p2pchat.app.data.network.ApiException
 import com.p2pchat.app.data.network.RegisteredDevice
 import com.p2pchat.app.data.network.RemoteDevice
+import com.p2pchat.app.data.network.MigrationSessionInfo
+import com.p2pchat.app.data.network.ClaimedMigration
 import com.p2pchat.app.data.settings.ServerSettings
 import com.p2pchat.app.data.settings.ServerSettingsRepository
 import com.p2pchat.app.data.signaling.CandidatePayload
@@ -58,6 +60,21 @@ class DefaultConnectionRequestManagerTest {
             gate?.await()
             return devices[deviceId]?.let { Result.success(it) } ?: Result.failure(ApiException(404, null, null))
         }
+        override suspend fun createMigrationSession(
+            server: ServerSettings,
+            token: String
+        ): Result<MigrationSessionInfo> {
+            error("接続申請テストでは移行セッションを作成しない")
+        }
+
+        override suspend fun claimMigrationSession(
+            server: ServerSettings,
+            sessionId: String,
+            secret: String
+        ): Result<ClaimedMigration> {
+            error("接続申請テストでは移行セッションを取得しない")
+        }
+
     }
 
     /** acceptOffer の呼び出しを記録する。呼ばれていない = PeerConnection は作られていない。 */

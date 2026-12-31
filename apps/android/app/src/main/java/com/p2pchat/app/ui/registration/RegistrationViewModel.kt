@@ -93,8 +93,8 @@ class RegistrationViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // 想定外の例外でも、「登録中」のまま固まらないようにする（メッセージは出さない）
-                _uiState.update { it.copy(isRegistering = false, error = RegistrationError.Network) }
+                // 想定外の例外でも、「登録中」のまま固まらないようにする
+                _uiState.update { it.copy(isRegistering = false, error = e.toRegistrationError()) }
             }
         }
     }
@@ -111,6 +111,12 @@ class RegistrationViewModel(
         is RegistrationException.Rejected ->
             RegistrationError.Rejected(listOfNotNull(code, serverMessage).joinToString(": ").ifEmpty { "HTTP $status" })
         is RegistrationException.StorageFailed -> RegistrationError.StorageFailed
+        is IllegalStateException ->
+            if (message == "この端末では新しい端末登録が許可されていません") {
+                RegistrationError.RegistrationBlocked
+            } else {
+                RegistrationError.Network
+            }
         // RegistrationException.Network と、想定外の例外
         else -> RegistrationError.Network
     }

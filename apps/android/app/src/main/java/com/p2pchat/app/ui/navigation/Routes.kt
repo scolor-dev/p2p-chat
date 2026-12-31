@@ -26,3 +26,9 @@ data object Registration
 
 @Serializable
 data object AddContact
+
+@Serializable
+data object MigrationTest
+
+@Serializable
+data object MigrationQrScan

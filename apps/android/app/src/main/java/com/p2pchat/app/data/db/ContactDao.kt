@@ -10,6 +10,10 @@ interface ContactDao {
     @Query("SELECT * FROM contacts ORDER BY name, deviceId")
     fun observeAll(): Flow<List<ContactEntity>>
 
+    /** 機種変更用に連絡先を一括取得する */
+    @Query("SELECT * FROM contacts ORDER BY name, deviceId")
+    suspend fun getAll(): List<ContactEntity>
+
     @Query("SELECT * FROM contacts WHERE deviceId = :deviceId")
     suspend fun getByDeviceId(deviceId: String): ContactEntity?
 
@@ -25,4 +29,8 @@ interface ContactDao {
 
     @Query("DELETE FROM contacts WHERE deviceId = :deviceId")
     suspend fun deleteByDeviceId(deviceId: String)
+
+    /** 機種変更時のデータ置き換え用 */
+    @Query("DELETE FROM contacts")
+    suspend fun deleteAll()
 }

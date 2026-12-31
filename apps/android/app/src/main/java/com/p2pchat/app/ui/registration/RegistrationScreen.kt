@@ -167,6 +167,7 @@ private fun errorText(error: RegistrationError): String = when (error) {
     RegistrationError.ServerNotConfigured -> stringResource(R.string.registration_server_not_configured)
     RegistrationError.KeyFailed -> stringResource(R.string.registration_error_key)
     RegistrationError.Network -> stringResource(R.string.registration_error_network)
+    RegistrationError.RegistrationBlocked -> "この端末は機種変更中、または機種変更が完了しているため、登録できません。"
     is RegistrationError.Rejected -> stringResource(R.string.registration_error_rejected, error.detail)
     RegistrationError.StorageFailed -> stringResource(R.string.registration_error_storage)
 }
