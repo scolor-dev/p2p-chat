@@ -22,6 +22,7 @@ sealed interface RegistrationError {
     data object ServerNotConfigured : RegistrationError
     data object KeyFailed : RegistrationError
     data object Network : RegistrationError
+    data object RegistrationBlocked : RegistrationError
 
     /** サーバーに拒否された（400 など）。[detail] はサーバーの `code` と `message`。 */
     data class Rejected(val detail: String) : RegistrationError

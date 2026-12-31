@@ -35,6 +35,10 @@ class OfflineContactRepositoryTest {
             return contacts.value[deviceId]
         }
 
+        override suspend fun getAll(): List<ContactEntity> {
+            return contacts.value.values.toList()
+        }
+
         override suspend fun upsert(contact: ContactEntity) {
             contacts.value = contacts.value + (contact.deviceId to contact)
         }
@@ -51,6 +55,10 @@ class OfflineContactRepositoryTest {
 
         override suspend fun deleteByDeviceId(deviceId: String) {
             contacts.value = contacts.value - deviceId
+        }
+
+        override suspend fun deleteAll() {
+            contacts.value = emptyMap()
         }
     }
 

@@ -13,6 +13,8 @@ import com.p2pchat.app.data.network.ApiClient
 import com.p2pchat.app.data.network.ApiException
 import com.p2pchat.app.data.network.RegisteredDevice
 import com.p2pchat.app.data.network.RemoteDevice
+import com.p2pchat.app.data.network.MigrationSessionInfo
+import com.p2pchat.app.data.network.ClaimedMigration
 import com.p2pchat.app.data.peer.DefaultConnectionRequestManager
 import com.p2pchat.app.data.peer.DefaultPeerConnector
 import com.p2pchat.app.data.peer.DefaultPeerReconnector
@@ -214,6 +216,21 @@ class FakeDirectoryApi(private val devices: Map<String, RemoteDevice>) : ApiClie
 
     override suspend fun getDevice(server: ServerSettings, deviceId: String): Result<RemoteDevice> =
         devices[deviceId]?.let { Result.success(it) } ?: Result.failure(ApiException(404, null, null))
+
+    override suspend fun createMigrationSession(
+        server: ServerSettings,
+        token: String
+    ): Result<MigrationSessionInfo> {
+        error("通常のP2P結合テストでは移行セッションを作成しない")
+    }
+
+    override suspend fun claimMigrationSession(
+        server: ServerSettings,
+        sessionId: String,
+        secret: String
+    ): Result<ClaimedMigration> {
+        error("通常のP2P結合テストでは移行セッションを取得しない")
+    }
 }
 
 private class FixedSettings : ServerSettingsRepository {

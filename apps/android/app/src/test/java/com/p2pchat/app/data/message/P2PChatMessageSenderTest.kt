@@ -50,6 +50,7 @@ class P2PChatMessageSenderTest {
     private fun TestScopeSender(
         contacts: InMemoryContacts = InMemoryContacts(me.contactOf(peer)),
         dispatcher: kotlinx.coroutines.CoroutineDispatcher,
+        isUnauthorized: () -> Boolean = { false },
     ) = P2PChatMessageSender(
         contactRepository = contacts,
         peerConnector = connector,
@@ -59,6 +60,7 @@ class P2PChatMessageSenderTest {
         cryptoDispatcher = dispatcher,
         newId = { id },
         clock = { 1234L },
+        isUnauthorized = isUnauthorized,
     )
 
     @Test
@@ -228,5 +230,91 @@ class P2PChatMessageSenderTest {
         runCurrent()
 
         assertEquals(ChatSendException.Reason.DISCONNECTED, (result!!.exceptionOrNull() as ChatSendException).reason)
+    }
+
+    // 認証拒否中は新規メッセージを保存・送信しない
+    @Test
+    fun 認証拒否中は新規送信せず保存もしない() = runTest {
+        val session = FakePeerSession("peer").also { connector.put(it) }
+        val sender = TestScopeSender(
+            dispatcher = UnconfinedTestDispatcher(testScheduler),
+            isUnauthorized = { true },
+        )
+
+        val result = sender.send("peer", "送信してはいけない")
+
+        assertTrue(result.isFailure)
+        val error = result.exceptionOrNull() as ChatSendException
+        assertEquals(ChatSendException.Reason.PEER, error.reason)
+        assertEquals(PeerFailure.Rejected, error.peerFailure)
+
+        assertTrue(repository.messages.value.isEmpty())
+        assertTrue(connector.connectCalls.isEmpty())
+        assertTrue(session.sent.isEmpty())
+        assertTrue(events.isEmpty())
+    }
+
+    // 認証拒否中はFAILEDメッセージを再送しない
+    @Test
+    fun 認証拒否中はFAILEDメッセージを再送しない() = runTest {
+        var unauthorized = false
+        val sender = TestScopeSender(
+            dispatcher = UnconfinedTestDispatcher(testScheduler),
+            isUnauthorized = { unauthorized },
+        )
+
+        connector.initialState = PeerState.Failed(PeerFailure.PeerOffline)
+        assertTrue(sender.send("peer", "保存済みメッセージ").isFailure)
+        assertEquals(MessageStatus.FAILED, repository.getMessage(id)!!.status)
+
+        val previousConnectCalls = connector.connectCalls.size
+        val previousEvents = events.toList()
+
+        unauthorized = true
+        connector.initialState = PeerState.Open
+
+        val result = sender.resend("peer", id)
+
+        assertTrue(result.isFailure)
+        val error = result.exceptionOrNull() as ChatSendException
+        assertEquals(ChatSendException.Reason.PEER, error.reason)
+        assertEquals(PeerFailure.Rejected, error.peerFailure)
+
+        assertEquals(MessageStatus.FAILED, repository.getMessage(id)!!.status)
+        assertEquals(previousConnectCalls, connector.connectCalls.size)
+        assertEquals(previousEvents, events)
+        assertEquals(1, repository.messages.value.size)
+    }
+
+    // 接続待ち中に認証拒否された場合も送信しない
+    @Test
+    fun 接続待ち中に認証拒否になれば送信を中止する() = runTest {
+        var unauthorized = false
+        connector.initialState = PeerState.Connecting
+
+        val sender = TestScopeSender(
+            dispatcher = UnconfinedTestDispatcher(testScheduler),
+            isUnauthorized = { unauthorized },
+        )
+
+        var result: Result<Unit>? = null
+        backgroundScope.launch { result = sender.send("peer", "接続待ちのメッセージ") }
+        runCurrent()
+
+        assertEquals(MessageStatus.SENDING, repository.getMessage(id)!!.status)
+
+        unauthorized = true
+        val session = connector.sessions.value.getValue("peer") as FakePeerSession
+        session.state.value = PeerState.Open
+        runCurrent()
+
+        assertNotNull(result)
+        assertTrue(result!!.isFailure)
+        val error = result!!.exceptionOrNull() as ChatSendException
+        assertEquals(ChatSendException.Reason.PEER, error.reason)
+        assertEquals(PeerFailure.Rejected, error.peerFailure)
+
+        assertEquals(MessageStatus.FAILED, repository.getMessage(id)!!.status)
+        assertTrue(session.sent.isEmpty())
     }
 }

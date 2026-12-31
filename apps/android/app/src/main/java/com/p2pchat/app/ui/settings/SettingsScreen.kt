@@ -45,6 +45,7 @@ import com.p2pchat.app.ui.theme.P2PChatTheme
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
+    onMigrationTestClick: () -> Unit = {},
     viewModel: SettingsViewModel = viewModel(factory = SettingsViewModel.Factory),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -52,6 +53,7 @@ fun SettingsScreen(
     SettingsContent(
         uiState = uiState,
         onBack = onBack,
+        onMigrationTestClick = onMigrationTestClick,
         onHostChange = viewModel::onHostChange,
         onPortChange = viewModel::onPortChange,
         onSave = viewModel::save,
@@ -81,6 +83,7 @@ fun SettingsContent(
     onReRegisterClick: () -> Unit = {},
     onReRegisterConfirm: () -> Unit = {},
     onReRegisterDismiss: () -> Unit = {},
+    onMigrationTestClick: () -> Unit = {},
 ) {
     Scaffold(
         topBar = {
@@ -179,6 +182,12 @@ fun SettingsContent(
                 OutlinedButton(onClick = onReRegisterClick) {
                     Text(stringResource(R.string.reregister_settings_button))
                 }
+            }
+            OutlinedButton(
+                onClick = onMigrationTestClick,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("\u6a5f\u7a2e\u5909\u66f4\u30c6\u30b9\u30c8\uff08\u958b\u767a\u7528\uff09")
             }
         }
     }

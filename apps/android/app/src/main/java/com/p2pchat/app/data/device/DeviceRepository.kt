@@ -25,6 +25,37 @@ interface DeviceRepository {
      * 連絡先とメッセージの履歴にも触らない。登録の最中なら、それが終わるのを待ってから消す。
      */
     suspend fun clearIdentity()
+
+    /**
+     * 機種変更用に、この端末の公開鍵を取得する。
+     *
+     * 鍵ペアが存在しなければ作成する。
+     * 既存の鍵ペアは作り直さない。
+     *
+     * 公開鍵は X.509（DER）のBase64形式で返す。
+     */
+    suspend fun prepareMigrationPublicKey(): Result<String> {
+        return Result.failure(
+            UnsupportedOperationException("prepareMigrationPublicKey is not implemented")
+        )
+    }
+
+    /**
+     * 機種変更で受け取った正式認証情報を保存する。
+     *
+     * 旧端末が登録・承認した新端末のdeviceIdとtokenを保存する。
+     * すでに別の端末情報が保存されている場合は上書きしない。
+     *
+     * 旧端末の秘密鍵は受け取らない。
+     */
+    suspend fun saveMigratedIdentity(
+        deviceId: String,
+        token: String
+    ): Result<DeviceIdentity> {
+        return Result.failure(
+            UnsupportedOperationException("saveMigratedIdentity is not implemented")
+        )
+    }
 }
 
 /** 登録に失敗した理由。メッセージには、秘密鍵・token・公開鍵を入れない。 */

@@ -29,6 +29,11 @@ class RoomMessageRepositoryTest {
 
         override suspend fun getById(id: String): MessageEntity? = rows.value[id]
 
+        override suspend fun getAllMessages(): List<MessageEntity> {
+            return rows.value.values
+                .sortedWith(compareBy({ it.sentAt }, { it.id }))
+        }
+
         override suspend fun updateStatus(id: String, status: String) {
             rows.value[id]?.let { rows.value = rows.value + (id to it.copy(status = status)) }
         }
@@ -46,6 +51,10 @@ class RoomMessageRepositoryTest {
             val targets = rows.value.values.filter { it.status == "SENDING" && it.direction == "SENT" && it.sentAt < olderThan }
             targets.forEach { rows.value = rows.value + (it.id to it.copy(status = "FAILED")) }
             return targets.size
+        }
+
+        override suspend fun deleteAll() {
+            rows.value = emptyMap()
         }
     }
 

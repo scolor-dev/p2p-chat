@@ -15,4 +15,12 @@ interface ReadStateDao {
 
     @Upsert
     suspend fun upsert(state: ReadStateEntity)
+
+    /** 機種変更用に既読状態を一括取得する */
+    @Query("SELECT * FROM read_states")
+    suspend fun getAll(): List<ReadStateEntity>
+
+    /** データ置き換え時に既読状態を削除する */
+    @Query("DELETE FROM read_states")
+    suspend fun deleteAll()
 }
